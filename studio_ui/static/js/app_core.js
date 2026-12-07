@@ -904,8 +904,20 @@ function populateCreateSourcePickers() {
     const sel = document.getElementById(id);
     if (!sel) return;
     const prev = sel.value;
+    const prevOpt = sel.selectedIndex >= 0 ? sel.options[sel.selectedIndex] : null;
+    const prevText = prevOpt ? prevOpt.textContent : "";
+    const prevUrl = prevOpt ? (prevOpt.dataset?.url || "") : "";
     sel.innerHTML = optHtml;
-    if (prev && [...sel.options].some(o => o.value === prev)) sel.value = prev;
+    if (prev && [...sel.options].some(o => o.value === prev)) {
+      sel.value = prev;
+    } else if (prev && prev.includes("||")) {
+      const preserved = document.createElement("option");
+      preserved.value = prev;
+      preserved.textContent = prevText || prev.split("||")[1] || prev;
+      if (prevUrl) preserved.dataset.url = prevUrl;
+      sel.insertBefore(preserved, sel.firstChild);
+      sel.value = prev;
+    }
   });
 
   const modHeroSel = document.getElementById("modHeroSpriteSel");

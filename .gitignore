@@ -21,3 +21,4 @@ profiles/sf4_*.json
 profiles/local_*.json
 .DS_Store
 Thumbs.db
+.playwright-cli/

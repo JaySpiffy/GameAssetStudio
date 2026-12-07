@@ -168,6 +168,16 @@ Game Asset Studio's codebase is **MIT licensed** ([`LICENSE`](LICENSE)). Upstrea
 
 ---
 
+## Roadmap (`v1.3.0`+) & Community
+
+Have a sprite showcase, GPU timing report, or feature request? Join [**GitHub Discussions**](https://github.com/JaySpiffy/GameAssetStudio/discussions) or open an issue!
+
+- **10–12 GB VRAM Polish:** Tighter GGUF / offload presets, smoother `docker-compose.lite.yml` defaults for RTX 3080 / 4070 cards, and clearer hardware preflight diagnostics.
+- **Optional `--preset 3d` (`TRELLIS.2` + 3D-to-2D Sprite Baker):** Generate textured `.glb` meshes with PBR maps from any clean `BiRefNet` cutout sprite right in the browser, export directly to Godot 4 / Unity, and bake mathematically consistent 4/8-direction 2D sprites + normal maps from a 3D mesh (plus an optional companion guide for pointing Blender + `StableGen` at your existing `:8188` ComfyUI container).
+- **More Community Video & Engine Presets:** Additional pluggable ComfyUI video workflows and engine export profiles based on user feedback.
+
+---
+
 ## Troubleshooting
 - **WSL2 RAM OOM (`exit 137`):** Use `docker-compose.lite.yml` on 16–32 GB RAM machines, or ensure host Python has `onnxruntime` installed when invoking `scripts/studio.py` directly on Windows.
 - **Interactive GPU Conflicts (`409 Conflict`):** Live Workbench AI inpaint/upscale previews return `409` while a batch queue job holds the GPU so cached diffusion weights aren't evicted mid-batch.

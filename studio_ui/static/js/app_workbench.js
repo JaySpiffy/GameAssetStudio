@@ -3102,7 +3102,16 @@ function _handoffAssetToDirStudio(key) {
   openStudioPage("characters", "dir", { scrollTop: true });
   const val = `${asset.job_id || state.selectedJobId}||${asset.file}`;
   const sel = document.getElementById("dirSpriteSel");
-  if (sel && [...sel.options].some(o => o.value === val)) sel.value = val;
+  if (sel) {
+    if (![...sel.options].some(o => o.value === val)) {
+      const opt = document.createElement("option");
+      opt.value = val;
+      opt.textContent = `${asset.name || asset.file} [${String(asset.job_id || state.selectedJobId || "").slice(0, 18)}]`;
+      if (asset.preview_url) opt.dataset.url = asset.preview_url;
+      sel.insertBefore(opt, sel.firstChild);
+    }
+    sel.value = val;
+  }
   if (typeof updateSourceThumb === "function") updateSourceThumb("dirSpriteSel", "dirSrcPreview", "Hero");
   showToast(`Loaded "${asset.name}" into 4/8-Dir Studio`, "ok");
 }

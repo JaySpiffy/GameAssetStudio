@@ -1,6 +1,8 @@
 # Game Asset Studio
 
-**Open-source, subscription-free local 2D & 2.5D game asset production suite — sprites, 4/8-dir `Wan 2.2` & `MiniMax H3` (with synced stereo audio) animations, pluggable ComfyUI video workflows, 47-tile autotiles, 2D normal-map lighting, modular bone rigs, game audio, Godot 4 live-sync, and a 126-tool MCP server on a single consumer GPU.**
+**Generate a character, turn it into animated sprites, and export it straight to Godot 4 or Unity — 100% locally on your own GPU (MIT license, zero subscriptions).**
+
+Open-source local 2D & 2.5D game asset production suite: hero sprites, 4/8-dir `Wan 2.2` & `MiniMax H3` (with synced 32 kHz stereo audio) animations, pluggable ComfyUI video workflows, 47-tile autotiles, 2D normal-map lighting, modular bone rigs, game audio, Godot 4 live-sync, and a 126-tool MCP server on a single 12–16 GB+ consumer GPU.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![Sponsor on GitHub](https://img.shields.io/badge/Sponsor-GitHub-ea4aaa?logo=githubsponsors&logoColor=white)](https://github.com/sponsors/JaySpiffy)
@@ -71,15 +73,21 @@ Game Asset Studio **automatically detects your GPU architecture** at runtime ([`
 
 ---
 
-## Quickstart (3 Commands)
+## Quickstart (Clone, Start, Download, Open)
 
-### 1. Build & Start the Studio Stack
+### 1. Clone & Start the Studio Stack
 ```bash
+git clone https://github.com/JaySpiffy/GameAssetStudio.git
+cd GameAssetStudio
+
 # Standard 16 GB+ VRAM & 64 GB RAM stack (ComfyUI :8188 | Studio UI :8190 | Audio Studio :8192):
 docker compose up -d --build
 
 # Or on 12 GB VRAM / 16-32 GB RAM PCs:
 docker compose -f docker-compose.yml -f docker-compose.lite.yml up -d --build
+
+# Or CPU-only local UI pointing to a remote/cloud ComfyUI server (macOS / AMD / 8 GB laptop):
+COMFYUI_URL=https://your-remote-comfyui:8188 docker compose -f docker-compose.remote.yml up -d --build
 ```
 *(To skip compiling `SageAttention` C++/CUDA kernels for a faster initial image build, pass `--build-arg INSTALL_SAGEATTN2=0`.)*
 
@@ -101,7 +109,7 @@ python scripts/download_models.py --preset minimax_h3 --in-docker
 ```
 
 ### 3. Open the Studio
-Visit **http://127.0.0.1:8190** (or use `Start-Studio.cmd` / `Stop-Studio.cmd` on Windows, `./start-studio.sh` / `./stop-studio.sh` on Linux/macOS).
+Visit **http://127.0.0.1:8190** (or use `Start-Studio.cmd [lite|remote]` / `Stop-Studio.cmd [lite|remote]` on Windows, `./start-studio.sh [lite|remote]` / `./stop-studio.sh [lite|remote]` on Linux/macOS — or set `STUDIO_MODE=lite|remote` in `.env`).
 
 ---
 

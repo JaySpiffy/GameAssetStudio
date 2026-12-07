@@ -70,8 +70,8 @@ RUN pip3 install --no-cache-dir --no-deps \
     local-attention \
     PyWavelets \
     v-diffusion-pytorch \
-    vector-quantize-pytorch || true \
-    && (git clone --depth 1 https://github.com/ACE-Step/ACE-Step-1.5.git /opt/ACE-Step-1.5 || true)
+    vector-quantize-pytorch \
+    && git clone --depth 1 https://github.com/ACE-Step/ACE-Step-1.5.git /opt/ACE-Step-1.5
 
 RUN pip3 install --no-cache-dir loguru toml diskcache einx && pip3 install --no-cache-dir --no-deps peft hyper-connections torch-einops-utils
 

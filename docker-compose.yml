@@ -63,6 +63,7 @@ services:
       - ./output:/workspace/output
       - ./profiles:/workspace/profiles
       - ./scripts:/workspace/scripts
+      - ./workflows:/workspace/workflows
       - ./studio_runtime:/workspace/studio_runtime
       - ./studio_ui:/workspace/studio_ui
       - ./studio_mcp:/workspace/studio_mcp:ro

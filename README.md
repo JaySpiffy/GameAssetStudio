@@ -104,7 +104,9 @@ python scripts/download_models.py --preset blackwell --in-docker
 # Optional: Add Wan 2.2 14B Sprite & VFX Animation Suite (+35 GB, Apache 2.0):
 python scripts/download_models.py --preset anim --in-docker
 
-# Optional: Add MiniMax H3 Video + Synced 32 kHz Stereo Audio Suite (+39 GB, 16 GB+ VRAM / 64 GB RAM; verify MiniMax H3 license terms):
+# Optional: Add MiniMax H3 Video + Synced 32 kHz Stereo Audio Suite (+39 GB, 16 GB+ VRAM / 64 GB RAM):
+# NOTE: MiniMax H3 Community License excludes the EU, UK, US & South Korea without separate MiniMax authorization.
+# In those regions, use the default Apache 2.0 Wan 2.2 backend (--preset anim) instead.
 python scripts/download_models.py --preset minimax_h3 --in-docker
 ```
 
@@ -170,7 +172,8 @@ Game Asset Studio's codebase is **MIT licensed** ([`LICENSE`](LICENSE)). Upstrea
 | --- | --- | --- |
 | **Stills & Pose/Style Edits** | `Qwen-Image-2512` (GGUF / NVFP4), `Qwen-Image-Edit-2511`, `LightX2V` LoRAs, `FLUX.2 [klein] 4B` | **Apache 2.0** |
 | **Background Matting** | `BiRefNet-general-epoch_244.onnx` | **MIT** |
-| **Sprite & VFX Animation** | `Wan 2.2 I2V/FLF2V 14B` (FP8 / NVFP4), `UMT5-XXL`, `Wan 2.1 VAE` | **Apache 2.0** |
+| **Sprite & VFX Animation (Default)** | `Wan 2.2 I2V/FLF2V 14B` (FP8 / NVFP4), `UMT5-XXL`, `Wan 2.1 VAE` | **Apache 2.0 (Worldwide)** |
+| **Optional Video + Audio (`--preset minimax_h3`)** | `MiniMax H3` FL2VA + Turbo LoRA *(opt-in only; NOT included in `starter`/`blackwell`/`anim`/`full`)* | **MiniMax H3 Community License — excludes EU, UK, US & South Korea** without separate MiniMax authorization (use Apache 2.0 `Wan 2.2` in those regions) |
 | **Voice & Music (`studio-audio`)** | `Qwen3-TTS 1.7B`, `ACE-Step 1.5` (**Apache 2.0**); `Chatterbox` (**MIT**); built-in Procedural Synth (**CC0**) | **Apache 2.0 / MIT / CC0** |
 | **Optional SFX (`studio-audio`)** | `Stable Audio Open Small` (Stability Community License, free `< $1M/yr` rev); `TangoFlux` (non-commercial research — flagged in UI/manifests) | **Community / Research** |
 

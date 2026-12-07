@@ -11,7 +11,8 @@ Presets:
                        8-step/4-step Lightning LoRAs + Qwen TE/VAE + BiRefNet RGBA cutout).
   anim       (+35 GB) : Wan 2.2 14B FP8 sprite & VFX flipbook animation models (Apache 2.0).
   minimax_h3 (+39 GB) : Official Comfy-Org MiniMax H3 FL2VA + 32 kHz Stereo Audio + 8-step Turbo LoRA
-                        (MiniMax H3 community license — verify commercial/regional terms).
+                        (Opt-in only. MiniMax H3 Community License excludes EU, UK, US & South Korea
+                        without separate MiniMax authorization; use Apache 2.0 Wan 2.2 in those regions).
   full      (~145 GB) : Starter + AA Q6_K + Blackwell NVFP4 + FLUX.2 Klein + Wan 2.2 animations.
 """
 
@@ -441,7 +442,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--preset",
         choices=VALID_PRESETS,
         default=None,
-        help="Recommended bundle: starter (~37 GB), blackwell (~35 GB), anim (Wan 2.2 +35 GB), minimax_h3 (H3 + Stereo Audio +39 GB), full (Apache/MIT all).",
+        help="Recommended bundle: starter (~37 GB), blackwell (~35 GB), anim (Wan 2.2 Apache 2.0 +35 GB), minimax_h3 (opt-in H3 +39 GB; excludes EU/UK/US/KR without MiniMax auth), full (Apache/MIT all).",
     )
     p.add_argument(
         "--target",
@@ -469,6 +470,12 @@ def main(argv: list[str] | None = None) -> int:
     total_gb = sum(int(it["expected_bytes"]) for it in items) / (1024 ** 3)
     label = f"preset={preset or 'starter'}" if not args.target else f"target={args.target}"
     print(f"Selected {len(items)} model files ({total_gb:.2f} GiB) [{label}]")
+    if any(str(it.get("group")) == "minimax_h3" for it in items):
+        print(
+            "[LICENSE NOTICE] MiniMax H3 is opt-in and governed by the MiniMax H3 Community License, "
+            "which excludes the EU, UK, US, and South Korea without separate MiniMax authorization. "
+            "Use --preset anim (Apache 2.0 Wan 2.2) in excluded territories."
+        )
 
     if args.dry_run:
         for it in items:

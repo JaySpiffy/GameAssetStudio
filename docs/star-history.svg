@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="820" height="352" viewBox="0 0 820 352" role="img" aria-labelledby="title desc">
 <title id="title">Game Asset Studio — GitHub star history</title>
-<desc id="desc">302 GitHub stars, checked 10 Dec 2026. Historical data pending first workflow run.</desc>
+<desc id="desc">302 GitHub stars, checked 10 Dec 2026. Cumulative current stars by date.</desc>
 <rect width="820" height="352" rx="16" fill="#101c26"/>
 <g font-family="system-ui, -apple-system, Segoe UI, sans-serif">
 <text x="28" y="34" fill="#a3b8c7" font-size="12" font-weight="600" letter-spacing="1.7">GAME ASSET STUDIO  /  STAR HISTORY</text>
@@ -18,8 +18,13 @@
 <text x="63" y="157.25" text-anchor="end" font-size="11" fill="#a3b8c7">300</text>
 <path d="M75 112.00H779" stroke="#31434f" stroke-width="1"/>
 <text x="63" y="116.00" text-anchor="end" font-size="11" fill="#a3b8c7">400</text>
-<circle cx="427" cy="152.43" r="5" fill="#79d9ac"/>
-<text x="427" y="299" text-anchor="middle" fill="#a3b8c7" font-size="11">10 Dec</text>
-<text x="427" y="190" text-anchor="middle" fill="#e6efec" font-size="14">Historical data pending first successful workflow run</text>
-<text x="28" y="329" fill="#a3b8c7" font-size="11">Verified current count; no historical values have been estimated.</text>
+<path d="M75.00 277.00 L114.11 277.00 L153.22 277.00 L192.33 277.00 L231.44 277.00 L270.56 277.00 L309.67 277.00 L348.78 277.00 L387.89 277.00 L427.00 277.00 L466.11 277.00 L505.22 277.00 L544.33 277.00 L583.44 277.00 L622.56 240.70 L661.67 193.68 L700.78 174.70 L739.89 169.34 L779.00 152.43 L779.00 277 L75.00 277 Z" fill="#47bd8a" fill-opacity=".13"/>
+<path d="M75.00 277.00 L114.11 277.00 L153.22 277.00 L192.33 277.00 L231.44 277.00 L270.56 277.00 L309.67 277.00 L348.78 277.00 L387.89 277.00 L427.00 277.00 L466.11 277.00 L505.22 277.00 L544.33 277.00 L583.44 277.00 L622.56 240.70 L661.67 193.68 L700.78 174.70 L739.89 169.34 L779.00 152.43" fill="none" stroke="#79d9ac" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="779.00" cy="152.43" r="4.5" fill="#79d9ac" stroke="#101c26" stroke-width="1.5"/>
+<text x="75.00" y="299" text-anchor="middle" fill="#a3b8c7" font-size="11">22 Nov</text>
+<text x="270.56" y="299" text-anchor="middle" fill="#a3b8c7" font-size="11">27 Nov</text>
+<text x="427.00" y="299" text-anchor="middle" fill="#a3b8c7" font-size="11">1 Dec</text>
+<text x="622.56" y="299" text-anchor="middle" fill="#a3b8c7" font-size="11">6 Dec</text>
+<text x="779.00" y="299" text-anchor="middle" fill="#a3b8c7" font-size="11">10 Dec</text>
+<text x="28" y="329" fill="#a3b8c7" font-size="11">Cumulative current stars by date; removed stars are excluded.</text>
 </g></svg>

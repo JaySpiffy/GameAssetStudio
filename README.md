@@ -5,6 +5,7 @@
 Open-source local 2D & 2.5D game asset production suite: hero sprites, 4/8-dir `Wan 2.2` & `MiniMax H3` (with synced 32 kHz stereo audio) animations, pluggable ComfyUI video workflows, 47-tile autotiles, 2D normal-map lighting, modular bone rigs, game audio, Godot 4 live-sync, and a 126-tool MCP server on a single 12–16 GB+ consumer GPU.
 
 [![Sponsor JaySpiffy](https://img.shields.io/badge/Sponsor-JaySpiffy-ea4aaa?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/JaySpiffy)
+[![GitHub Stars](https://img.shields.io/github/stars/JaySpiffy/GameAssetStudio?style=for-the-badge&logo=github)](https://github.com/JaySpiffy/GameAssetStudio/stargazers)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg?style=for-the-badge)](LICENSE)
 [![GPU: NVIDIA 12-16GB+ VRAM](https://img.shields.io/badge/GPU-RTX%2030%2F40%2F50%20(12--16GB%2B)-76b900.svg?style=for-the-badge)](#hardware--compatibility)
 [![Engines: Godot 4 | Unity | LDtk | Tiled | Aseprite](https://img.shields.io/badge/Exports-Godot%204%20%7C%20Unity%20%7C%20LDtk%20%7C%20Tiled-478cbf.svg?style=for-the-badge)](#engine-exports--godot-4-live-sync)
@@ -193,3 +194,11 @@ Have a sprite showcase, GPU timing report, or feature request? Join [**GitHub Di
 - **WSL2 RAM OOM (`exit 137`):** Use `docker-compose.lite.yml` on 16–32 GB RAM machines, or ensure host Python has `onnxruntime` installed when invoking `scripts/studio.py` directly on Windows.
 - **Interactive GPU Conflicts (`409 Conflict`):** Live Workbench AI inpaint/upscale previews return `409` while a batch queue job holds the GPU so cached diffusion weights aren't evicted mid-batch.
 - **Freeing VRAM for Game Testing:** Run `Stop-Studio.cmd` / `./stop-studio.sh` (`docker compose down`), or unload audio models via the Audio Studio toolbar.
+
+---
+
+## ⭐ Star History
+
+If you find Game Asset Studio useful, please consider giving it a star!
+
+[![Star History Chart](https://api.star-history.com/svg?repos=JaySpiffy/GameAssetStudio&type=Date)](https://www.star-history.com/#JaySpiffy/GameAssetStudio&Date)

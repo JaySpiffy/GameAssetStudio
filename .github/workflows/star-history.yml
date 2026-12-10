@@ -1,0 +1,149 @@
+name: Update star history
+on:
+  schedule:
+    - cron: '17 6 * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/star-history.yml'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: star-history
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    if: github.repository == 'JaySpiffy/GameAssetStudio' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Fetch aggregate GitHub star history and refresh the SVG
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node --input-type=module <<'NODE'
+          function renderChart(stars, day, points) {
+            const W=820,H=352,L=75,R=779,T=112,B=277,DAY=86400000;
+            const fmt=n=>Number(n).toLocaleString("en-GB");
+            const niceDate=ts=>new Date(ts).toLocaleDateString("en-GB",{day:"numeric",month:"short",year:"numeric",timeZone:"UTC"});
+            const shortDate=ts=>new Date(ts).toLocaleDateString("en-GB",{day:"numeric",month:"short",timeZone:"UTC"});
+            const date=Date.parse(day+"T00:00:00Z");
+            const hist=points.length>0;
+            const first=hist?points[0][0]:date;
+            const last=hist?points[points.length-1][0]:date;
+            const max=Math.max(stars,...points.map(p=>p[1]),4);
+            const unit=10**Math.floor(Math.log10(max/4));
+            const step=[1,2,2.5,5,10].map(n=>n*unit).find(n=>n>=max/4)||unit*10;
+            const top=Math.ceil(max/step)*step;
+            const x=t=>last===first?(L+R)/2:L+(R-L)*(t-first)/(last-first);
+            const y=v=>B-(B-T)*v/top;
+            const svg=[`<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-labelledby="title desc">`,
+              `<title id="title">Game Asset Studio — GitHub star history</title>`,
+              `<desc id="desc">${fmt(stars)} GitHub stars, checked ${niceDate(date)}. ${hist?"Cumulative current stars by date.":"Historical data pending first workflow run."}</desc>`,
+              `<rect width="${W}" height="${H}" rx="16" fill="#101c26"/>`,
+              `<g font-family="system-ui, -apple-system, Segoe UI, sans-serif">`,
+              `<text x="28" y="34" fill="#a3b8c7" font-size="12" font-weight="600" letter-spacing="1.7">GAME ASSET STUDIO  /  STAR HISTORY</text>`,
+              `<text x="28" y="80" fill="#eff7f4" font-size="38" font-weight="700">${fmt(stars)}</text>`,
+              `<text x="${36+fmt(stars).length*24}" y="79" fill="#a3b8c7" font-size="16">stars</text>`,
+              `<text x="792" y="34" text-anchor="end" fill="#a3b8c7" font-size="12">Updated ${niceDate(date)} · UTC</text>`,
+              `<text x="792" y="78" text-anchor="end" fill="#79d9ac" font-size="12">Source: GitHub API</text>`];
+            for(let i=0;i<=Math.round(top/step);i++){
+              const v=i*step,yy=y(v);
+              svg.push(`<path d="M${L} ${yy.toFixed(2)}H${R}" stroke="#31434f" stroke-width="1"/>`,
+                `<text x="${L-12}" y="${(yy+4).toFixed(2)}" text-anchor="end" font-size="11" fill="#a3b8c7">${fmt(v)}</text>`);
+            }
+            if(hist){
+              const path=points.map((p,i)=>(i?"L":"M")+x(p[0]).toFixed(2)+" "+y(p[1]).toFixed(2)).join(" ");
+              const end=points[points.length-1];
+              if(points.length>1)svg.push(`<path d="${path} L${x(end[0]).toFixed(2)} ${B} L${x(points[0][0]).toFixed(2)} ${B} Z" fill="#47bd8a" fill-opacity=".13"/>`);
+              svg.push(`<path d="${path}" fill="none" stroke="#79d9ac" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>`,
+                `<circle cx="${x(end[0]).toFixed(2)}" cy="${y(end[1]).toFixed(2)}" r="4.5" fill="#79d9ac" stroke="#101c26" stroke-width="1.5"/>`);
+              const days=Math.round((last-first)/DAY), ticks=Math.min(5,days+1);
+              for(let i=0;i<ticks;i++){
+                const ts=ticks===1?first:first+Math.round(days*i/(ticks-1))*DAY;
+                svg.push(`<text x="${x(ts).toFixed(2)}" y="299" text-anchor="middle" fill="#a3b8c7" font-size="11">${shortDate(ts)}</text>`);
+              }
+              const mismatch=end[1]!==stars?` History total: ${fmt(end[1])}; latest count: ${fmt(stars)}.`:"";
+              svg.push(`<text x="28" y="329" fill="#a3b8c7" font-size="11">Cumulative current stars by date; removed stars are excluded.${mismatch}</text>`);
+            }else{
+              svg.push(`<circle cx="${x(date)}" cy="${y(stars).toFixed(2)}" r="5" fill="#79d9ac"/>`,
+                `<text x="${x(date)}" y="299" text-anchor="middle" fill="#a3b8c7" font-size="11">${shortDate(date)}</text>`,
+                `<text x="${(L+R)/2}" y="190" text-anchor="middle" fill="#e6efec" font-size="14">Historical data pending first successful workflow run</text>`,
+                `<text x="28" y="329" fill="#a3b8c7" font-size="11">Verified current count; no historical values have been estimated.</text>`);
+            }
+            svg.push("</g></svg>","");
+            return svg.join("\n");
+          }
+          
+          function buildPoints(weeks, created, day) {
+            const DAY=86400000;
+            const start=Date.parse(created.slice(0,10)+"T00:00:00Z");
+            const end=Date.parse(day+"T00:00:00Z");
+            if(!Number.isFinite(start)||!Number.isFinite(end)||start>end)throw Error("Invalid date range");
+            const daily=new Map();
+            for(const row of weeks){
+              if(!Number.isSafeInteger(row.week)||!Array.isArray(row.days)||row.days.length!==7||row.days.some(n=>!Number.isSafeInteger(n)||n<0)||row.days.reduce((a,b)=>a+b,0)!==row.total)throw Error("Unexpected GitHub history response");
+              const base=Math.floor(row.week*1000/DAY)*DAY;
+              row.days.forEach((n,i)=>{
+                const t=base+i*DAY;
+                if(daily.has(t)&&daily.get(t)!==n)throw Error("Conflicting history days");
+                daily.set(t,n);
+              });
+            }
+            let cumulative=0;
+            const points=[];
+            for(const [t,n] of [...daily].sort((a,b)=>a[0]-b[0])){
+              if(t<start){if(n!==0)throw Error("Stars reported before creation");continue;}
+              if(t>end){if(n!==0)throw Error("Nonzero future calendar bucket");continue;}
+              cumulative+=n;
+              points.push([t,cumulative]);
+            }
+            if(!points.length)throw Error("No historical dates returned");
+            if(points[0][0]!==start||points[points.length-1][0]!==end)throw Error("History does not cover creation through current date");
+            for(let i=1;i<points.length;i++)if(points[i][0]-points[i-1][0]!==DAY)throw Error("Missing calendar day");
+            return points;
+          }
+          
+          const repository=process.env.GITHUB_REPOSITORY;
+          const token=process.env.GH_TOKEN;
+          if(repository!=="JaySpiffy/GameAssetStudio"||!token)throw Error("Unexpected repository or missing GitHub token");
+          const base="https://api.github.com/repos/"+repository;
+          async function api(suffix, body) {
+            const response=await fetch(base+suffix,{
+              method:body===undefined?"GET":"PUT",
+              headers:{"Accept":"application/vnd.github+json","Authorization":"Bearer "+token,"X-GitHub-Api-Version":"2026-03-10","User-Agent":"GameAssetStudio-star-history",...(body===undefined?{}:{"Content-Type":"application/json"})},
+              ...(body===undefined?{}:{body:JSON.stringify(body)}),
+              redirect:"error",signal:AbortSignal.timeout(25000)
+            });
+            if(!response.ok)throw Error("GitHub API HTTP "+response.status+" for "+suffix.split("?")[0]);
+            return response.json();
+          }
+          const meta=await api("");
+          if(!Number.isSafeInteger(meta.stargazers_count)||meta.stargazers_count<0)throw Error("Invalid repository star count");
+          const day=new Date().toISOString().slice(0,10);
+          const weeks=[];
+          let finished=false;
+          for(let page=1;page<=100;page++){
+            const rows=await api("/stargazers/history?per_page=30&page="+page);
+            if(!Array.isArray(rows))throw Error("Unexpected GitHub history payload");
+            weeks.push(...rows);
+            if(rows.length<30){finished=true;break;}
+          }
+          if(!finished)throw Error("History exceeds supported pagination range");
+          const points=buildPoints(weeks,meta.created_at,day);
+          const svg=renderChart(meta.stargazers_count,day,points);
+          const path="/contents/docs/star-history.svg";
+          const previous=await api(path+"?ref=star-history");
+          if(previous.type!=="file"||!previous.sha||previous.encoding!=="base64")throw Error("Chart file not available");
+          const prior=Buffer.from(previous.content,"base64").toString("utf8");
+          if(svg===prior){
+            console.log("Chart already up to date.");
+          }else{
+            await api(path,{message:"docs: refresh GitHub star history",content:Buffer.from(svg,"utf8").toString("base64"),sha:previous.sha,branch:"star-history"});
+            console.log("Updated star history chart: "+meta.stargazers_count+" stars; "+points.length+" daily buckets.");
+          }
+          NODE

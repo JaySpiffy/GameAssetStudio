@@ -201,4 +201,6 @@ Have a sprite showcase, GPU timing report, or feature request? Join [**GitHub Di
 
 If you find Game Asset Studio useful, please consider giving it a star!
 
-[![Star History Chart](https://api.star-history.com/svg?repos=JaySpiffy/GameAssetStudio&type=Date)](https://www.star-history.com/#JaySpiffy/GameAssetStudio&Date)
+[![GitHub Star History](https://raw.githubusercontent.com/JaySpiffy/GameAssetStudio/star-history/docs/star-history.svg)](https://github.com/JaySpiffy/GameAssetStudio/blob/star-history/docs/star-history.svg)
+
+*Updated daily by [GitHub Actions](https://github.com/JaySpiffy/GameAssetStudio/actions/workflows/star-history.yml) using GitHub's aggregate star history API. Current stars are shown above the chart; the historical curve counts current stars by date.*

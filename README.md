@@ -1,5 +1,7 @@
 # Game Asset Studio
 
+**Official repository:** [github.com/JaySpiffy/GameAssetStudio](https://github.com/JaySpiffy/GameAssetStudio) · by [JaySpiffy](https://github.com/JaySpiffy)
+
 **Generate a character, turn it into animated sprites, and export it straight to Godot 4 or Unity — 100% locally on your own GPU (MIT license, zero subscriptions).**
 
 Open-source local 2D & 2.5D game asset production suite: hero sprites, 4/8-dir `Wan 2.2` & `MiniMax H3` (with synced 32 kHz stereo audio) animations, pluggable ComfyUI video workflows, 47-tile autotiles, 2D normal-map lighting, modular bone rigs, game audio, Godot 4 live-sync, and a 126-tool MCP server on a single 12–16 GB+ consumer GPU.

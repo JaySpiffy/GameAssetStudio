@@ -11,6 +11,14 @@ Open-source local 2D & 2.5D game asset production suite: hero sprites, 4/8-dir `
 [![Engines: Godot 4 | Unity | LDtk | Tiled | Aseprite](https://img.shields.io/badge/Exports-Godot%204%20%7C%20Unity%20%7C%20LDtk%20%7C%20Tiled-478cbf.svg?style=for-the-badge)](#engine-exports--godot-4-live-sync)
 [![MCP Tools: 126](https://img.shields.io/badge/MCP%20Tools-126%20Stdio-blueviolet.svg?style=for-the-badge)](studio_mcp/README.md)
 
+
+## Support the Project
+
+> [!NOTE]
+> Game Asset Studio is free and open source. If it saves you time, you can [sponsor development on GitHub](https://github.com/sponsors/JaySpiffy) or [browse the game assets I make with it on itch.io](https://jayspiffy.itch.io/).
+>
+> Want to see what the Studio can make? The [Medieval Fantasy Mega Pack](https://jayspiffy.itch.io/medieval-fantasy-mega-pack-375-hand-painted-props-normal-maps) has a free 10-prop sample. Bug reports, feedback, and sharing the project help too.
+
 ![Game Asset Studio Create Hub](docs/evidence/slice18_ui_redesign/01_create_hub_hero_and_cards.png)
 
 <table>
@@ -187,14 +195,6 @@ Have a sprite showcase, GPU timing report, or feature request? Join [**GitHub Di
 - **10–12 GB VRAM Polish:** Tighter GGUF / offload presets, smoother `docker-compose.lite.yml` defaults for RTX 3080 / 4070 cards, and clearer hardware preflight diagnostics.
 - **Optional `--preset 3d` (`TRELLIS.2` + 3D-to-2D Sprite Baker):** Generate textured `.glb` meshes with PBR maps from any clean `BiRefNet` cutout sprite right in the browser, export directly to Godot 4 / Unity, and bake mathematically consistent 4/8-direction 2D sprites + normal maps from a 3D mesh (plus an optional companion guide for pointing Blender + `StableGen` at your existing `:8188` ComfyUI container).
 - **More Community Video & Engine Presets:** Additional pluggable ComfyUI video workflows and engine export profiles based on user feedback.
-
----
-
-## Support the Project
-
-Game Asset Studio is free and open source. If it saves you time, you can [sponsor development on GitHub](https://github.com/sponsors/JaySpiffy) or [browse the game assets I make with it on itch.io](https://jayspiffy.itch.io/).
-
-Want to see what the Studio can make? The [Medieval Fantasy Mega Pack](https://jayspiffy.itch.io/medieval-fantasy-mega-pack-375-hand-painted-props-normal-maps) has a free 10-prop sample. Bug reports, feedback, and sharing the project help too.
 
 ---
 

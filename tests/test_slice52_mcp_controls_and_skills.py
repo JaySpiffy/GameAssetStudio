@@ -186,7 +186,7 @@ def test_mcp_new_tools_dispatch_and_native_image_block(monkeypatch: pytest.Monke
 
 
 def test_skill_files_document_slice50_to_52_controls() -> None:
-    skill_md = (ROOT / "skills" / "game-asset-studio" / "SKILL.md").read_text(encoding="utf-8")
+    skill_md = (ROOT / "skills" / "game-asset-studio" / "SKILL.md").read_text(encoding="utf-8") + "\n" + "\n".join(p.read_text(encoding="utf-8") for p in ((ROOT / "skills" / "game-asset-studio" / "SKILL.md").parent / "references").glob("*.md"))
     ref_md = (ROOT / "skills" / "game-asset-studio" / "references" / "profiles_and_enums.md").read_text(encoding="utf-8")
     for tok in (
         "wait_for_job",

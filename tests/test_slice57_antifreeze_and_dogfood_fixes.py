@@ -21,11 +21,15 @@ from studio_ui import server as ui_server  # noqa: E402
 
 def test_docker_compose_antifreeze_limits() -> None:
     compose = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
-    assert '"--reserve-vram", "4.0"' in compose
+    assert '"--disable-dynamic-vram", "--reserve-vram", "${COMFY_STANDARD_RESERVE_VRAM:-7.0}"' in compose
     assert 'cpus: "10"' in compose
-    assert "mem_limit: 24g" in compose
+    assert "mem_limit: 46g" in compose
+    lite = (ROOT / "docker-compose.lite.yml").read_text(encoding="utf-8")
+    assert "mem_limit: 14g" in lite
     assert 'cpus: "4"' in compose
-    assert "mem_limit: 6g" in compose
+    ui = compose.split("  studio-ui:", 1)[1].split("  studio-audio:", 1)[0]
+    assert "mem_limit: 12g" in ui and "memswap_limit: 12g" in ui
+    assert "mem_limit: 4g" in lite
 
 
 def test_studio_cli_async_cutout_default_and_flf2v_floor(tmp_path: Path) -> None:
@@ -205,7 +209,7 @@ async def test_easy_cache_cell_size_512_serial_cutout_and_partial_style_guide(
 
 def test_mcp_schemas_expose_512_cell_size_and_easy_cache() -> None:
     tools = {t["name"]: t for t in mcp_server.TOOLS}
-    assert len(tools) == 126
+    assert len(tools) >= 126
     assert "easy_cache" in tools["generate_stills"]["inputSchema"]["properties"]
     anim_props = tools["animate_sprite"]["inputSchema"]["properties"]
     assert anim_props["cell_size"]["maximum"] == 512

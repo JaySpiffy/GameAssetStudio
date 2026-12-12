@@ -1,0 +1,27 @@
+{
+  "package": "gradio-client",
+  "version": "2.2.0",
+  "tag": "gradio@6.7.0",
+  "commit": "6a027c68011fb92e8f44c9f2f3c7288cea1d4f4c",
+  "source_archive_url": "https://files.pythonhosted.org/packages/39/89/52722478fb42f650bacb198b525c7ce5818c95442b2872ef913dc1ab6b60/gradio_client-2.2.0.tar.gz",
+  "source_archive_sha256": "f25a98cd902b44ab77222f3bd752de67dd9dd9723ab8453383d78e5bc1c69497",
+  "package_metadata_matches_exact_sdist": true,
+  "sources": [
+    {
+      "url": "https://raw.githubusercontent.com/gradio-app/gradio/6a027c68011fb92e8f44c9f2f3c7288cea1d4f4c/LICENSE",
+      "path": "gradio-client-2.2.0-LICENSE",
+      "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/gradio-app/gradio/6a027c68011fb92e8f44c9f2f3c7288cea1d4f4c/client/python/pyproject.toml",
+      "path": "gradio-client-2.2.0-client_python_pyproject.toml",
+      "sha256": "6ae27b2aa511b1f84305d601e948dfb22021c8488d3025a66e01612879745787"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/gradio-app/gradio/6a027c68011fb92e8f44c9f2f3c7288cea1d4f4c/client/python/gradio_client/package.json",
+      "path": "gradio-client-2.2.0-client_python_gradio_client_package.json",
+      "sha256": "ba3e48bf7065b6930bc5587535f6b8b774abca9702ab1c99eb3546f7e38b42ae"
+    }
+  ],
+  "scope": "Recovered upstream Apache-2.0 notice with exact package version mapping; not blanket binary redistribution clearance."
+}

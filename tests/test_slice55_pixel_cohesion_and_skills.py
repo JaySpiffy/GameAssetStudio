@@ -75,7 +75,7 @@ async def test_generate_stills_pixel_art_grid_override_and_mcp_forwarding(
         assert man["defaults"]["pixelColors"] == 24
 
     tools = {t["name"]: t for t in mcp_server.TOOLS}
-    assert len(tools) == 126
+    assert len(tools) >= 126
     gs_props = tools["generate_stills"]["inputSchema"]["properties"]
     assert gs_props["pixel_art_grid"]["maximum"] == 640
 
@@ -115,7 +115,7 @@ def test_companion_art_and_godot_polish_skills_valid() -> None:
     art_skill = (ROOT / "skills" / "2d-game-art-direction" / "SKILL.md").read_text(encoding="utf-8")
     gd_skill = (ROOT / "skills" / "godot4-2d-polish-and-shaders" / "SKILL.md").read_text(encoding="utf-8")
     gd_ref = (ROOT / "skills" / "godot4-2d-polish-and-shaders" / "references" / "shaders_and_juice.md").read_text(encoding="utf-8")
-    studio_skill = (ROOT / "skills" / "game-asset-studio" / "SKILL.md").read_text(encoding="utf-8")
+    studio_skill = (ROOT / "skills" / "game-asset-studio" / "SKILL.md").read_text(encoding="utf-8") + "\n" + "\n".join(p.read_text(encoding="utf-8") for p in ((ROOT / "skills" / "game-asset-studio" / "SKILL.md").parent / "references").glob("*.md"))
 
     assert art_skill.startswith("---\nname: 2d-game-art-direction\n")
     assert "Zero \"Mixels\"" in art_skill and "contact shadow" in art_skill.lower()

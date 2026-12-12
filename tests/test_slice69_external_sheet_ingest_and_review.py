@@ -269,7 +269,7 @@ async def test_slice69_http_ingest_export_review_and_upscale(monkeypatch: pytest
 
 def test_slice69_mcp_tools_and_skill_parity(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     tools = {t["name"]: t for t in mcp_server.TOOLS}
-    assert len(tools) == 126
+    assert len(tools) >= 126
     assert {"import_sprite_sheet_animation", "render_animation_review", "upscale_animation_frames"}.issubset(tools)
 
     img_p = tmp_path / "mini_sheet.png"
@@ -331,7 +331,7 @@ def test_slice69_mcp_tools_and_skill_parity(monkeypatch: pytest.MonkeyPatch, tmp
 
     # 3-way SKILL.md + profiles_and_enums.md parity
     repo_skill = STUDIO_ROOT / "skills" / "game-asset-studio" / "SKILL.md"
-    txt = repo_skill.read_text(encoding="utf-8")
+    txt = repo_skill.read_text(encoding="utf-8") + "\n" + "\n".join(p.read_text(encoding="utf-8") for p in ((repo_skill).parent / "references").glob("*.md"))
     assert "External Sprite-Sheet Hybrid Pipeline (Slice 69)" in txt
     assert "import_sprite_sheet_animation" in txt
     assert "face_focus" in txt

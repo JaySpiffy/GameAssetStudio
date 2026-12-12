@@ -121,6 +121,8 @@ async def test_coalesced_anim_commits_summary_and_qa_before_marking_complete(
 
     qa_called_for: list[str] = []
     observed_when_complete_saved: list[tuple[str, bool, bool]] = []
+    expected_jobs = {item["job_id"] for item in items}
+    both_saved = asyncio.Event()
 
     async def _fake_warm(self, jid: str, batch_args: list[str], *, keep_running: bool = False) -> bool:
         sum_idx = batch_args.index("--summary-out") + 1
@@ -147,6 +149,8 @@ async def test_coalesced_anim_commits_summary_and_qa_before_marking_complete(
                 observed_when_complete_saved.append(
                     (jid, Path(it["summary_path"]).is_file(), jid in qa_called_for)
                 )
+        if {jid for jid, _, _ in observed_when_complete_saved} == expected_jobs:
+            both_saved.set()
 
     monkeypatch.setattr(ui_server.StudioState, "_run_via_warm_worker", _fake_warm)
     monkeypatch.setattr(ui_server.StudioState, "_save_queue_state_async", _spy_save)
@@ -157,12 +161,15 @@ async def test_coalesced_anim_commits_summary_and_qa_before_marking_complete(
     )
 
     task = asyncio.create_task(state.queue_worker_loop())
-    await asyncio.sleep(0.25)
-    task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await task
+    try:
+        # Wait for both distinct jobs. Repeated saves of one job do not count.
+        await asyncio.wait_for(both_saved.wait(), timeout=10)
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
 
-    assert len(observed_when_complete_saved) >= 2
+    assert {jid for jid, _, _ in observed_when_complete_saved} == expected_jobs
     for jid, has_summary, qa_ran in observed_when_complete_saved:
         assert has_summary is True, f"{jid} marked complete before batch_summary.json written"
         assert qa_ran is True, f"{jid} marked complete before QA finished"
@@ -200,7 +207,7 @@ def test_prop_head_nouns_stay_held_and_worn_costume_supported(tmp_path: Path) ->
     assert worn_only == ["red apron"]
 
     tools = {t["name"]: t for t in mcp_server.TOOLS}
-    assert len(tools) == 126
+    assert len(tools) >= 126
     assert "worn_costume" in tools["save_character_identity"]["inputSchema"]["properties"]
 
 
@@ -235,12 +242,24 @@ def test_grounded_human_poses_omit_floating_object_directive() -> None:
     assert "floating cleanly in empty open air" in d_prop["positive_suffix"].lower()
 
 
+async def _run_until_both_jobs_finish(state, items):
+    import asyncio
+
+    task = asyncio.create_task(state.queue_worker_loop())
+    try:
+        async def wait_for_terminal_jobs():
+            while not all(item["status"] in {"complete", "failed"} for item in items):
+                await asyncio.sleep(0.01)
+        await asyncio.wait_for(wait_for_terminal_jobs(), timeout=10)
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
 @pytest.mark.asyncio
 async def test_coalesced_anim_fails_when_qa_raises(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import asyncio
-
     jobs_root = tmp_path / "jobs"
     jobs_root.mkdir(parents=True)
     monkeypatch.setattr(ui_server, "JOBS_ROOT", jobs_root)
@@ -303,11 +322,7 @@ async def test_coalesced_anim_fails_when_qa_raises(
     monkeypatch.setattr(ui_server.StudioState, "_run_via_warm_worker", _fake_warm)
     monkeypatch.setattr(ui_server.asset_qa, "run_job_qa_sync", _qa_raises)
 
-    task = asyncio.create_task(state.queue_worker_loop())
-    await asyncio.sleep(0.25)
-    task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await task
+    await _run_until_both_jobs_finish(state, items)
 
     assert items[0]["status"] == "complete"
     assert Path(items[0]["summary_path"]).is_file()
@@ -320,8 +335,6 @@ async def test_coalesced_anim_fails_when_qa_raises(
 async def test_coalesced_anim_fails_when_expected_clip_missing_from_summary(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import asyncio
-
     jobs_root = tmp_path / "jobs"
     jobs_root.mkdir(parents=True)
     monkeypatch.setattr(ui_server, "JOBS_ROOT", jobs_root)
@@ -375,11 +388,7 @@ async def test_coalesced_anim_fails_when_expected_clip_missing_from_summary(
     monkeypatch.setattr(ui_server.StudioState, "_run_via_warm_worker", _fake_warm)
     monkeypatch.setattr(ui_server.asset_qa, "run_job_qa_sync", lambda jdir, assets, ref_hero_path=None, force=False: {})
 
-    task = asyncio.create_task(state.queue_worker_loop())
-    await asyncio.sleep(0.25)
-    task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await task
+    await _run_until_both_jobs_finish(state, items)
 
     assert items[0]["status"] == "complete"
     assert Path(items[0]["summary_path"]).is_file()

@@ -1,0 +1,5 @@
+chatterbox-tts==0.1.7
+aiohttp
+packaging
+soundfile
+pillow

@@ -13,6 +13,7 @@ Supports:
 from __future__ import annotations
 
 import copy
+import hashlib
 import io
 import json
 import math
@@ -118,6 +119,77 @@ SAVER_CLASSES = {
 
 def _now_iso() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+H3_NOTICE = (
+    "Powered by MiniMax H3. Read the MiniMax H3 Community License and Acceptable Use Policy (Exhibit A) "
+    "at https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE. "
+    "In the UK, EU, US and South Korea you need your own authorisation from MiniMax. "
+    "Studio approval does not cover you."
+)
+
+
+# Bump the revision whenever the linked licence or policy changes.
+H3_TERMS_ID = hashlib.sha256(("1:" + H3_NOTICE).encode()).hexdigest()
+
+
+def h3_accepted(output_root: Path) -> bool:
+    receipt = output_root / ".h3-acceptance.json"
+    try:
+        data = json.loads(receipt.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return (isinstance(data, dict) and data.get("terms") == H3_TERMS_ID
+            and data.get("accepted") is True and data.get("authorised") is True)
+
+
+def save_h3_acceptance(output_root: Path, data: dict) -> None:
+    normalize_video_backend("minimax_h3")
+    if (data.get("terms") != H3_TERMS_ID or data.get("accepted") is not True
+            or data.get("authorised") is not True):
+        raise ValueError("Review the current terms and confirm your authorisation. " + H3_NOTICE)
+    output_root.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=output_root, delete=False) as f:
+        tmp = Path(f.name)
+        json.dump(dict(terms=H3_TERMS_ID, accepted=True, authorised=True, timestamp=int(time.time())), f)
+    try:
+        tmp.replace(output_root / ".h3-acceptance.json")
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+class H3AcceptanceRequired(ValueError):
+    """A local user needs to confirm the terms before this job can run."""
+
+
+def require_h3_acceptance(output_root: Path) -> None:
+    if not h3_accepted(output_root):
+        raise H3AcceptanceRequired("Open Studio and accept the MiniMax H3 terms in Animation first. " + H3_NOTICE)
+
+
+def uses_h3(graph: dict) -> bool:
+    """Identify H3 nodes and weights even when a saved workflow was renamed."""
+    for node in graph.values():
+        if not isinstance(node, dict):
+            continue
+        inputs = node.get("inputs") or {}
+        fields = [node.get("class_type", "")]
+        if isinstance(inputs, dict):
+            fields.extend(v for k, v in inputs.items() if k.endswith(("_name", "_path")) or k in ("model", "type"))
+        if any(re.search(r"minimax[ _-]*h3", str(value), re.I) for value in fields):
+            return True
+    return False
+
+
+def h3_workflow_notice(backend: str, graph: dict, output_root: Path) -> str | None:
+    """Check the selected backend and the actual graph at admission and execution."""
+    if backend != "minimax_h3" and not uses_h3(graph):
+        return None
+    normalize_video_backend("minimax_h3")  # Apply edition restrictions even for renamed graphs.
+    require_h3_acceptance(output_root)
+    if backend != "minimax_h3":
+        raise ValueError("Select the MiniMax H3 backend explicitly. " + H3_NOTICE)
+    return H3_NOTICE
 
 
 def normalize_video_backend(raw: str | None) -> str:
@@ -326,11 +398,12 @@ def probe_comfy_video_capabilities(
     base_url: str = "http://127.0.0.1:8188",
     *,
     object_info_override: dict[str, Any] | None = None,
-    timeout: float = 5.0,
+    timeout: float = 15.0,
 ) -> dict[str, Any]:
     """Inspect ComfyUI `/object_info` for complete MiniMax H3, LTX-Video, Wan 2.2, and audio/video saver readiness."""
     obj_info: dict[str, Any] = {}
-    reachable = False
+    reachable = None
+    probe_error = None
     if object_info_override is not None:
         obj_info = object_info_override
         reachable = True
@@ -338,8 +411,12 @@ def probe_comfy_video_capabilities(
         try:
             obj_info = _http_get_json(f"{str(base_url).rstrip('/')}/object_info", timeout=timeout)
             reachable = isinstance(obj_info, dict) and len(obj_info) > 0
-        except Exception:
+        except Exception as exc:
             obj_info = {}
+            probe_error = type(exc).__name__
+            reason = getattr(exc, 'reason', exc)
+            if not isinstance(reason, TimeoutError):
+                reachable = False
 
     node_names = set(obj_info.keys()) if isinstance(obj_info, dict) else set()
     unets = _extract_combo_choices(obj_info, "UNETLoader", "unet_name")
@@ -460,6 +537,9 @@ def probe_comfy_video_capabilities(
 
     return {
         "comfy_reachable": reachable,
+        "probe_status": "complete" if reachable is not None else "unknown",
+        "probe_error": probe_error,
+        "checked_at": time.time(),
         "object_info": obj_info if reachable else {},
         "wan2_2_ready": bool(reachable and has_wan and "WanImageToVideo" in node_names),
         "minimax_h3_ready": h3_visual_ready,
@@ -971,7 +1051,7 @@ def list_video_workflows(
     caps = (
         probe_comfy_video_capabilities(base_url, object_info_override=object_info_override)
         if probe_comfy
-        else {"comfy_reachable": False, "detected_nodes": {}, "resolved_models": {}, "missing_components": {}}
+        else {"comfy_reachable": None, "probe_status": "not_checked", "detected_nodes": {}, "resolved_models": {}, "missing_components": {}}
     )
     public_caps = {k: v for k, v in caps.items() if k != "object_info"}
     presets = [
@@ -981,16 +1061,16 @@ def list_video_workflows(
             "supports_flf2v": True,
             "supports_synced_audio": False,
             "license_note": "Apache 2.0 (commercial-safe)",
-            "ready": bool(caps.get("wan2_2_ready", False)),
+            "ready": bool(caps.get("wan2_2_ready", False)) if probe_comfy and caps.get("comfy_reachable") is not None else None,
         },
         {
             "backend": "minimax_h3",
             "label": "MiniMax H3 (Video + Synced Stereo Audio)",
             "supports_flf2v": True,
             "supports_synced_audio": True,
-            "license_note": "MiniMax H3 open-weights license — verify regional/commercial terms",
-            "ready": bool(caps.get("minimax_h3_ready", False)),
-            "audio_ready": bool(caps.get("minimax_h3_audio_ready", False)),
+            "license_note": H3_NOTICE,
+            "ready": bool(caps.get("minimax_h3_ready", False)) if probe_comfy and caps.get("comfy_reachable") is not None else None,
+            "audio_ready": bool(caps.get("minimax_h3_audio_ready", False)) if probe_comfy and caps.get("comfy_reachable") is not None else None,
         },
         {
             "backend": "ltx_video",
@@ -998,7 +1078,7 @@ def list_video_workflows(
             "supports_flf2v": False,
             "supports_synced_audio": False,
             "license_note": "Open-weights LTX-Video license",
-            "ready": bool(caps.get("ltx_video_ready", False)),
+            "ready": bool(caps.get("ltx_video_ready", False)) if probe_comfy and caps.get("comfy_reachable") is not None else None,
         },
         {
             "backend": "custom_workflow",
@@ -1026,6 +1106,7 @@ def list_video_workflows(
                     "name": doc.get("name") or wid,
                     "description": doc.get("description") or "",
                     "bundled": is_bundled,
+                    "uses_h3": uses_h3(doc["prompt"]),
                     "binding_report": doc.get("binding_report") or inspect_workflow_bindings(doc["prompt"], bindings_override=doc.get("bindings")),
                     "updated_at": doc.get("updated_at"),
                 })
@@ -1407,7 +1488,9 @@ def build_pluggable_video_prompt(
     caps = probe_comfy_video_capabilities(base_url, object_info_override=object_info_override)
     obj_info = caps.get("object_info") if isinstance(caps.get("object_info"), dict) else {}
 
-    if norm_backend == "custom_workflow":
+    if norm_backend == "minimax_h3":
+        print(H3_NOTICE, flush=True)
+    if norm_backend == "custom_workflow" or (norm_backend == "minimax_h3" and custom_workflow is not None):
         doc_src_fps: float | None = None
         if custom_workflow is not None:
             raw_graph = custom_workflow
@@ -1425,6 +1508,11 @@ def build_pluggable_video_prompt(
                 "video_backend='custom_workflow' requires either `video_workflow_id` (a saved/bundled template) "
                 "or an inline `custom_workflow` ComfyUI API JSON object."
             )
+        # ComfyUI API exports can wrap nodes in prompt or api_prompt. Check the
+        # exact node map we bind, including graphs loaded from disk by the CLI.
+        raw_graph = validate_comfy_api_graph(raw_graph)
+        if norm_backend == "custom_workflow":
+            h3_workflow_notice(norm_backend, raw_graph, STUDIO_ROOT / "output")
         if source_fps is not None:
             eff_bindings["source_fps"] = float(source_fps)
         elif doc_src_fps is not None and "source_fps" not in eff_bindings:

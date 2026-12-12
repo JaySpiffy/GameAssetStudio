@@ -966,6 +966,15 @@ const _ANIM_END_KEYFRAME_PRESETS = new Set(["attack", "death", "hurt", "transiti
 
 function updateAnimEndKeyframeRow() {
   const preset = document.getElementById("animPresetSel").value;
+  const hint = document.getElementById("animTargetHint");
+  if (hint) {
+    hint.textContent = ({
+      attack: "For a stronger hit, choose a Character Kit attack pose. With Auto playback, the subject strikes that pose and returns to the start.",
+      death: "Choose the final defeated pose to keep the subject down. For a soft body, try a flattened shape.",
+      hurt: "Choose a recoil pose for the end of the reaction.",
+      transition_one_way: "Choose the final pose. The animation moves toward it once.",
+    })[preset] || "";
+  }
   document.getElementById("animEndKeyframeRow").style.display = _ANIM_END_KEYFRAME_PRESETS.has(preset) ? "" : "none";
 }
 
@@ -1453,7 +1462,7 @@ function connectWs() {
     _wsConn.attempts = 0;
     _setWsOfflineUi(false);
     if (reconnected) {
-      showToast("Reconnected to GameAssetStudio server", "ok");
+      showToast("Reconnected to Spiffy Asset Studio server", "ok");
     }
   };
   ws.onmessage = async (ev) => {
@@ -1714,6 +1723,25 @@ document.getElementById("animSpriteSel").onchange = () => updateSourceThumb("ani
 document.getElementById("animEndSel").onchange = () => updateSourceThumb("animEndSel", "animEndPreview", "End");
 document.getElementById("animPresetSel").onchange = updateAnimEndKeyframeRow;
 
+// Mirror _sheet_cols_for_target_frames for the regular, untrimmed grid.
+function updateAnimSheetSize() {
+  const hint = document.getElementById("animSheetSize");
+  if (!hint) return;
+  const count = Number(document.getElementById("animFramesSel").value);
+  const cell = Number(document.getElementById("animCellSizeSel").value);
+  const cols = count <= 16 ? 4 : count <= 36 ? 6 : 8;
+  const width = cols * cell;
+  const height = Math.ceil(count / cols) * cell;
+  const oversized = Math.max(width, height) > 4096;
+  hint.textContent = `Estimated sheet · ${width} × ${height} px` +
+    (oversized ? ". Exceeds 4096 px. Choose a smaller cell or fewer frames." : "");
+  hint.style.color = oversized ? "var(--warn, #f5bf68)" : "";
+}
+for (const id of ["animFramesSel", "animCellSizeSel"]) {
+  document.getElementById(id)?.addEventListener("change", updateAnimSheetSize);
+}
+updateAnimSheetSize();
+
 let _cachedVideoWorkflows = null;
 async function refreshVideoWorkflowsUi(probe = false) {
   const backendSel = document.getElementById("animVideoBackendSel");
@@ -1723,6 +1751,8 @@ async function refreshVideoWorkflowsUi(probe = false) {
   const badgeEl = document.getElementById("animBackendReadyBadge");
   if (!backendSel || !rowEl) return;
   const vb = backendSel.value;
+  const terms = document.getElementById("h3Terms");
+  if (terms) terms.hidden = vb !== "minimax_h3";
   rowEl.style.display = vb === "wan2.2" ? "none" : "";
   if (cwfControls) cwfControls.style.display = (vb === "custom_workflow" || vb === "minimax_h3") ? "" : "none";
   if (probe || !_cachedVideoWorkflows) {
@@ -1731,9 +1761,16 @@ async function refreshVideoWorkflowsUi(probe = false) {
       if (r.ok) _cachedVideoWorkflows = await r.json();
     } catch (_) {}
   }
+  const consent = document.getElementById("h3Consent");
+  if (consent && vb === "minimax_h3") {
+    const saved = _cachedVideoWorkflows?.h3_terms?.accepted === true;
+    consent.disabled = saved;
+    if (saved) consent.checked = true;
+    consent.title = saved ? "Accepted on this installation" : "Saved on this installation when you generate";
+  }
   if (_cachedVideoWorkflows && wfSel) {
     const prev = wfSel.value;
-    const list = _cachedVideoWorkflows.custom_workflows || [];
+    const list = (_cachedVideoWorkflows.custom_workflows || []).filter(w => vb === "minimax_h3" || !w.uses_h3);
     const firstLabel = vb === "minimax_h3"
       ? "Auto (Built-in MiniMax H3 FL2VA + Audio Graph)"
       : "Select a saved or bundled API workflow...";
@@ -1760,7 +1797,14 @@ async function refreshVideoWorkflowsUi(probe = false) {
 
 const _animVbSelEl = document.getElementById("animVideoBackendSel");
 if (_animVbSelEl) {
-  _animVbSelEl.onchange = () => refreshVideoWorkflowsUi(true);
+  _animVbSelEl.onchange = () => {
+    const consent = document.getElementById("h3Consent");
+    if (consent) {
+      consent.checked = false;
+      consent.disabled = false;
+    }
+    refreshVideoWorkflowsUi(true);
+  };
 }
 const _animUploadWfBtn = document.getElementById("animUploadWorkflowBtn");
 const _animWfFileInp = document.getElementById("animWorkflowFileInput");
@@ -1960,6 +2004,7 @@ document.getElementById("startAnimBtn").onclick = async () => {
   const payload = {
     sourceJobId,
     sourceFile,
+    bodyType: document.getElementById("animBodyType").value,
     preset: document.getElementById("animPresetSel").value,
     characterId: document.getElementById("animCharSel").value,
     prompt: document.getElementById("animPrompt").value,
@@ -1978,11 +2023,33 @@ document.getElementById("startAnimBtn").onclick = async () => {
   };
   const vbEl = document.getElementById("animVideoBackendSel");
   if (vbEl && vbEl.value && vbEl.value !== "wan2.2") {
+    if (vbEl.value === "minimax_h3" && !document.getElementById("h3Consent")?.checked) {
+      showToast("Review the MiniMax H3 licence and usage policy before generating.");
+      document.getElementById("h3Consent")?.focus();
+      return;
+    }
+    if (vbEl.value === "minimax_h3" && !_cachedVideoWorkflows?.h3_terms?.accepted) {
+      const current = _cachedVideoWorkflows?.h3_terms;
+      try {
+        if (!current?.id) throw new Error("Reload Studio to review the current MiniMax H3 terms.");
+        const response = await fetch("/api/h3/accept", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ terms: current.id, accepted: true, authorised: true })
+        });
+        if (!response.ok) throw new Error(await response.text());
+        current.accepted = true;
+        document.getElementById("h3Consent").disabled = true;
+      } catch (error) {
+        showToast(error.message, "err");
+        return;
+      }
+      if (vbEl.value !== "minimax_h3") return;
+    }
     payload.videoBackend = vbEl.value;
     const syncAudEl = document.getElementById("animSyncAudioChk");
     if (syncAudEl) payload.syncAudio = Boolean(syncAudEl.checked);
     const wfSelEl = document.getElementById("animWorkflowIdSel");
-    if (wfSelEl && wfSelEl.value) payload.videoWorkflowId = wfSelEl.value;
+    if (wfSelEl && wfSelEl.value && ["minimax_h3", "custom_workflow"].includes(vbEl.value)) payload.videoWorkflowId = wfSelEl.value;
     const srcFpsEl = document.getElementById("animSourceFpsInput");
     if (srcFpsEl && srcFpsEl.value !== "" && Number(srcFpsEl.value) > 0) {
       payload.sourceFps = Number(srcFpsEl.value);

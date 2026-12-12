@@ -149,7 +149,7 @@ def test_html_and_js_bug_fixes_b3_to_b10_and_slice36_to_39_parity() -> None:
         "app_studios.js",
         "app_workbench.js",
     ):
-        assert re.search(rf"{re.escape(asset)}\?v=slice4\d+", html), f"Missing cache-busted {asset} in index.html"
+        assert re.search(rf"{re.escape(asset)}\?v=(?:slice)?\d+", html), f"Missing cache-busted {asset} in index.html"
 
     # All 11 sidebar studios
     for rail_id in (

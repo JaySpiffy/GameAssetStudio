@@ -1,0 +1,105 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        Title="Set up Spiffy Asset Studio" Width="778" Height="748" MinWidth="580" MinHeight="470"
+        Background="#101922" Foreground="#EDF5FA" FontFamily="Segoe UI" FontSize="15"
+        WindowStartupLocation="CenterScreen" UseLayoutRounding="True">
+  <Window.Resources>
+    <Style TargetType="TextBlock">
+      <Setter Property="TextWrapping" Value="Wrap"/>
+    </Style>
+    <Style TargetType="Button">
+      <Setter Property="Padding" Value="18,10"/>
+      <Setter Property="Margin" Value="4,4,0,4"/>
+      <Setter Property="Foreground" Value="#E3F2FA"/>
+      <Setter Property="Background" Value="#2D4151"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border Name="Surface" Padding="{TemplateBinding Padding}" Background="{TemplateBinding Background}" CornerRadius="6" BorderBrush="Transparent" BorderThickness="1">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Surface" Property="Opacity" Value="0.85"/></Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Surface" Property="BorderBrush" Value="White"/></Trigger>
+              <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Surface" Property="Opacity" Value="0.45"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style TargetType="CheckBox">
+      <Setter Property="Foreground" Value="#F2F7FA"/>
+      <Setter Property="VerticalContentAlignment" Value="Center"/>
+      <Setter Property="Margin" Value="0,8"/>
+    </Style>
+    <Style TargetType="ComboBox">
+      <Setter Property="Padding" Value="10,7"/>
+      <Setter Property="Margin" Value="0,6,0,8"/>
+      <Setter Property="HorizontalContentAlignment" Value="Left"/>
+    </Style>
+  </Window.Resources>
+  <Grid Margin="30,24,30,20">
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/>
+    </Grid.RowDefinitions>
+    <StackPanel>
+      <TextBlock Text="SPIFFY ASSET STUDIO    /    COMMUNITY" FontWeight="Bold" FontSize="13" Foreground="#7FF1CB"/>
+      <TextBlock Name="TitleText" Text="Check this PC" FontWeight="SemiBold" FontSize="31" Margin="0,7,0,3"/>
+      <TextBlock Name="Subtitle" Foreground="#B6C8D8" Margin="0,0,0,15"/>
+      <ProgressBar Name="Progress" Height="4" IsIndeterminate="True" BorderThickness="0" Background="#304251" Foreground="#70E9C2"/>
+    </StackPanel>
+    <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" Name="Scroll" Margin="0,18,0,10">
+      <StackPanel>
+        <StackPanel Name="CheckPage">
+          <Border Padding="20,16" Background="#1C2B38" CornerRadius="10">
+            <TextBlock Name="PC" LineHeight="29" Text="Looking for your NVIDIA driver and Docker Desktop..."/>
+          </Border>
+          <TextBlock Name="Advice" FontWeight="SemiBold" Foreground="#96F7D5" Margin="0,18,0,4"/>
+          <WrapPanel Margin="-4,10,0,0">
+            <Button Name="DockerHelp" Content="Docker Desktop"/>
+            <Button Name="NvidiaHelp" Content="NVIDIA drivers"/>
+            <Button Name="Readme" Content="Setup guide"/>
+          </WrapPanel>
+        </StackPanel>
+        <StackPanel Name="ChoosePage" Visibility="Collapsed">
+          <TextBlock Text="Docker mode" FontWeight="SemiBold"/>
+          <ComboBox Name="ModeChoice" AutomationProperties.Name="Docker mode">
+            <ComboBoxItem Content="Standard   /   Images, animation and the audio service"/>
+            <ComboBoxItem Content="Lite   /   Images and animation only. No Studio audio service."/>
+          </ComboBox>
+          <TextBlock Text="Image generation" FontWeight="SemiBold" Margin="0,6,0,0"/>
+          <ComboBox Name="PackChoice" AutomationProperties.Name="Image generation models">
+            <ComboBoxItem Content="Starter   /   Q4 images and editing   /   39.3 GB"/>
+            <ComboBoxItem Content="Blackwell   /   NVFP4 images and editing   /   36.4 GB"/>
+            <ComboBoxItem Content="Skip image models for now"/>
+          </ComboBox>
+          <CheckBox Name="Wan" Content="Add Wan 2.2 animation models   /   38.0 GB"/>
+          <CheckBox Name="Links" Content="Create Start and Stop shortcuts on my desktop" IsChecked="True"/>
+          <Border Background="#1C2B38" CornerRadius="10" Padding="16" Margin="0,8,0,0">
+            <StackPanel>
+              <TextBlock Name="Totals" FontSize="17" FontWeight="SemiBold" Foreground="#96F7D5"/>
+              <TextBlock Name="Disk" Margin="0,5,0,0" Foreground="#CCDBE6"/>
+            </StackPanel>
+          </Border>
+          <TextBlock Margin="0,10,0,0" Foreground="#B6C8D8" Text="Setup builds Docker images and downloads selected weights from Hugging Face. Existing weights are checked by size and kept. MiniMax H3 and neural audio models are separate opt-ins."/>
+        </StackPanel>
+        <StackPanel Name="RunPage" Visibility="Collapsed">
+          <TextBlock Name="Status" FontSize="17" Margin="0,0,0,10" Foreground="#96F7D5"/>
+          <TextBox Name="Log" IsReadOnly="True" Height="280" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" Background="#091117" BorderThickness="0" FontFamily="Consolas" FontSize="13" Foreground="#CEDFE9" Padding="12"/>
+        </StackPanel>
+        <StackPanel Name="DonePage" Visibility="Collapsed">
+          <TextBlock Text="Studio is running on this PC." FontSize="22" FontWeight="SemiBold" Foreground="#96F7D5"/>
+          <TextBlock Name="Result" Margin="0,14" LineHeight="25"/>
+          <TextBlock Text="Keep this folder. Next time, use Start-Studio.cmd to open Studio or Stop-Studio.cmd to close the services. Run setup again to add models." Margin="0,8" LineHeight="24"/>
+        </StackPanel>
+        <TextBlock Name="Issue" Foreground="#FFD79E" Margin="0,12,0,0" LineHeight="22"/>
+      </StackPanel>
+    </ScrollViewer>
+    <DockPanel LastChildFill="False" Grid.Row="2">
+      <Button Name="Back" DockPanel.Dock="Left" Content="Close"/>
+      <Button Name="Next" DockPanel.Dock="Right" Content="Checking..." Background="#7DEBC6" Foreground="#0C2B26" IsEnabled="False" IsDefault="True"/>
+      <Button Name="Again" DockPanel.Dock="Right" Content="Check again" Visibility="Collapsed"/>
+    </DockPanel>
+  </Grid>
+</Window>

@@ -22,6 +22,37 @@ from studio_runtime import pack_spritesheet  # noqa: E402
 from studio_ui import server as ui_server  # noqa: E402
 
 
+@pytest.mark.parametrize("description,expected", [
+    ("wolf knight", "humanoid"), ("humanoid alien", "humanoid"),
+    ("four-legged dragon with folded wings", "quadruped"), ("spider", "multi_legged"),
+    ("six-legged alien warrior", "multi_legged"), ("sky whale swimming", "swimming"),
+    ("alien serpent", "serpentine"), ("flying bird", "flying"), ("floating orb", "floating"),
+    ("gelatinous blob", "amorphous"), ("non-humanoid alien", "creature"), ("zylth", "creature"),
+])
+def test_body_actions(description, expected):
+    from studio_runtime import directional_character as dc
+    from studio_runtime.animation_motion_review import motion_review_policy
+
+    body = dc.resolve_motion_body(None, description, "walk like a person")
+    assert body == expected
+    presets = ("walk_cycle", "idle", "walk_around", "attack", "hurt", "turn180", "death", "transition_one_way")
+    prompts = [dc.default_motion_prompt(body, p) for p in presets]
+    assert len(set(prompts)) == len(presets)
+    assert "strike" in prompts[3] and "flinch" in prompts[4].lower() and "collapsed" in prompts[6]
+    assert "spring upward" in dc.motion_action(body, "jump")
+    assert "rapid" in dc.motion_action(body, "run")
+    assert "attack action" in dc.motion_action(body, "attack_to_idle")
+    if body in ("amorphous", "serpentine", "swimming", "floating", "flying"):
+        assert all("feet" not in p and "knees" not in p for p in prompts)
+        assert not motion_review_policy(dict(bodyType=body, action="walk_cycle"))["required"]
+    elif body in ("quadruped", "humanoid", "multi_legged"):
+        assert motion_review_policy(dict(bodyType=body, action="walk_cycle"))["required"]
+    for tool in mcp_server.TOOLS:
+        if tool["name"] in ("animate_sprite", "batch_animate_sprites"):
+            props = tool["inputSchema"]["properties"]
+            assert tuple(props["body_type"]["enum"]) == dc.MOTION_BODY_TYPES
+
+
 def test_wan_raw_frame_scaling_and_cols() -> None:
     targets = [4, 6, 8, 10, 12, 16, 18, 20, 24, 30, 32, 40, 48]
     for is_ph in (True, False):
@@ -104,8 +135,57 @@ async def test_animate_endpoints_move_defaults_4_48_and_keyframes(
             assert res.status == 200
             dj = await res.json()
             man = json.loads((jobs_root / dj["job_id"] / "manifest.json").read_text(encoding="utf-8"))
+            assert bool(man["animations"][0].get("anchorWalkLoop")) == (preset == "walk_cycle")
             assert man["animations"][0]["targetFrames"] == exp_tf
             assert man["animations"][0]["cols"] == 4
+
+        # Use the selected source even when the movement prompt omits the subject.
+        (src_dir / "manifest.json").write_text(json.dumps({"stills": [
+            {"name": "first", "prompt": "A wild boar with dark hooves"},
+            {"name": "second", "prompt": "A knight in a blue tunic"},
+            {"name": "third", "prompt": "A giant cave spider"},
+        ]}), encoding="utf-8")
+        for stem, expected in (("first", "quadruped"), ("second", None), ("third", "creature")):
+            file = stem + "_concept_nvfp4_s42_rgba_256.png"
+            Image.new("RGBA", (64, 64), "green").save(src_dir / file)
+            res = await client.post("/api/run/animate", json={
+                "sourceJobId": src_job, "sourceFile": file, "preset": "walk_cycle",
+                "prompt": "Walk to the right, fixed camera.",
+            })
+            assert res.status == 200
+            manifest = jobs_root / (await res.json())["job_id"] / "manifest.json"
+            item = json.loads(manifest.read_text(encoding="utf-8"))["animations"][0]
+            assert item.get("bodyArchetype") == expected
+            assert item["motionControl"] == ("none" if expected else "auto")
+            assert bool(item.get("anchorWalkLoop")) == (expected is None)
+
+        src = {"sourceJobId": src_job, "sourceFile": "fighter_idle.png"}
+        res = await client.post("/api/run/animate/batch", json={
+            "bodyType": "floating",
+            "items": [
+                {**src, "preset": "hurt"},
+                {**src, "preset": "attack", "body_type": "serpentine"},
+                {**src, "preset": "walk_cycle", "bodyType": "humanoid", "motionControl": "none",
+                 "prompt": "Wave hello."},
+            ],
+        })
+        assert res.status == 200, await res.text()
+        path = jobs_root / (await res.json())["job_id"] / "manifest.json"
+        a, b, c = json.loads(path.read_text(encoding="utf-8"))["animations"]
+        assert a["bodyType"] == "floating" and "drift back" in a["prompt"]
+        assert b["bodyType"] == "serpentine" and "coil" in b["prompt"].lower()
+        assert b["animMode"] == "flf2v" and b["end"] == b["start"] and not b["loop"]
+        custom = await client.post("/api/run/animate", json={
+            **src, "preset": "attack", "bodyType": "multi_legged", "prompt": "Turn and spring away.",
+        })
+        assert custom.status == 200
+        custom_path = jobs_root / (await custom.json())["job_id"] / "manifest.json"
+        authored = json.loads(custom_path.read_text(encoding="utf-8"))["animations"][0]
+        assert authored["animMode"] == "i2v" and "end" not in authored
+        assert c["bodyType"] == "humanoid" and c["prompt"] == "Wave hello."
+        assert all(x["motionControl"] == "none" and not x.get("anchorWalkLoop") for x in (a, b, c))
+        bad = await client.post("/api/run/animate", json={**src, "bodyType": "typo"})
+        assert bad.status == 400 and "bodyType" in await bad.text()
 
         # 2. Explicit 32f & 48f clamp + dynamic raw frames + adaptive cols
         for tf_req, exp_cols, exp_raw in ((32, 6, 33), (48, 8, 49), (99, 8, 49)):
@@ -171,6 +251,17 @@ async def test_animate_endpoints_move_defaults_4_48_and_keyframes(
         m_ow = json.loads((jobs_root / d_ow["job_id"] / "manifest.json").read_text(encoding="utf-8"))
         assert m_ow["animations"][0]["chainedFlf2v"] is True
         assert m_ow["animations"][0]["chainReturnToStart"] is False
+
+        for last, closed in (("fighter_idle.png", True), ("fighter_finish.png", False)):
+            response = await client.post("/api/run/animate", json={
+                "sourceJobId": src_job, "sourceFile": "fighter_idle.png", "preset": "walk_cycle",
+                "keyframes": [{"file": "fighter_windup.png"}, {"file": last}],
+            })
+            assert response.status == 200
+            manifest = jobs_root / (await response.json())["job_id"] / "manifest.json"
+            item = json.loads(manifest.read_text(encoding="utf-8"))["animations"][0]
+            assert item["loop"] is closed
+            assert not item["pingpong"] and not item["chainReturnToStart"]
 
         # 4. Keyframe validation rejects >6 keyframes, missing files, and traversal
         r_too_many = await client.post(
@@ -322,9 +413,49 @@ def test_build_chained_flf2v_segments_multi_keyframe_and_pack(tmp_path: Path) ->
     assert meta["frameCount"] == 32 and meta["fps"] == 18
 
 
+def test_dashboard_long_frame_choices_and_default():
+    import re
+
+    html = (ROOT / "studio_ui/index.html").read_text(encoding="utf-8")
+    menu = html.split('id="animFramesSel"', 1)[1].split("</select>", 1)[0]
+    assert re.findall(r'<option value="(\d+)"', menu) == ["6", "8", "12", "16", "24", "32", "48"]
+    assert menu.count("selected") == 1 and 'value="16" selected' in menu
+    assert 'id="animFramesHint"' in html
+    cell_field = html.split('id="animCellSizeSel"', 1)[1].split("</div>", 1)[0]
+    assert 'id="animSheetSize"' in cell_field
+
+
+def test_48_frame_sheet_qa_and_engine_exports(tmp_path: Path):
+    from studio_runtime import asset_qa, export_formats
+
+    raw, out = tmp_path / "raw", tmp_path / "packed"
+    raw.mkdir()
+    for i in range(48):
+        image = Image.new("RGBA", (64, 64))
+        image.paste((50 + 4 * i, 180, 100, 255), (16, 8, 48, 56))
+        image.save(raw / f"f_{i:04d}.png")
+    info = pack_spritesheet.pack_animation(
+        raw, out, "long_idle", cell_size=64, cols=ui_server._sheet_cols_for_target_frames(48),
+        fps=12, loop=False, target_frames=48, cutout="none",
+    )
+    assert (info["frameCount"], info["columns"], info["rows"]) == (48, 8, 6)
+    sheet = out / info["spriteSheet"]
+    with Image.open(sheet) as im:
+        assert im.size == (512, 384)
+        assert len({im.getpixel((32 + i % 8 * 64, 32 + i // 8 * 64)) for i in range(48)}) == 48
+    qa = asset_qa.analyze_animation_qa(sheet, info)
+    assert qa["qa_metrics"]["frame_count"] == 48
+    tres, _ = export_formats.build_godot_spriteframes_tres(info, sheet.name, "res://assets")
+    assert tres.count("region = Rect2") == 48
+    clips = [dict(clip_name="long_idle", sheet_rel_path=sheet.name, anim_json=info)]
+    export_formats.build_unity_pack_files(out, "longclip", [], clips)
+    animation = next(out.rglob("long_idle.anim")).read_text(encoding="utf-8")
+    assert animation.count("value: {fileID:") == 48
+
+
 def test_mcp_schema_dispatch_and_skill_docs(monkeypatch: pytest.MonkeyPatch) -> None:
     tools = {t["name"]: t for t in mcp_server.TOOLS}
-    assert len(tools) == 126
+    assert len(tools) >= 126
 
     anim_props = tools["animate_sprite"]["inputSchema"]["properties"]
     assert anim_props["target_frames"]["minimum"] == 4
@@ -392,7 +523,7 @@ def test_mcp_schema_dispatch_and_skill_docs(monkeypatch: pytest.MonkeyPatch) -> 
     assert it0["targetFrames"] == 44 and it0["fps"] == 20 and it0["returnToStart"] is False
     assert len(it0["keyframes"]) == 2
 
-    skill_txt = (ROOT / "skills" / "game-asset-studio" / "SKILL.md").read_text(encoding="utf-8")
+    skill_txt = (ROOT / "skills" / "game-asset-studio" / "SKILL.md").read_text(encoding="utf-8") + "\n" + "\n".join(p.read_text(encoding="utf-8") for p in ((ROOT / "skills" / "game-asset-studio" / "SKILL.md").parent / "references").glob("*.md"))
     ref_txt = (ROOT / "skills" / "game-asset-studio" / "references" / "profiles_and_enums.md").read_text(encoding="utf-8")
     assert "4..48" in skill_txt and "keyframes" in skill_txt and "SF3" in skill_txt
     assert "4..48" in ref_txt and "keyframes" in ref_txt and "return_to_start" in ref_txt

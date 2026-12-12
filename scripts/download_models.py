@@ -19,6 +19,9 @@ Presets:
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
+import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -27,6 +30,9 @@ from typing import Any
 import urllib.request
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
+from studio_runtime.model_integrity import verify_file
 
 DOWNLOADS: list[dict[str, Any]] = [
     # --- Core Qwen-Image-Edit-2511 & shared Qwen TE/VAE (Apache 2.0) ---
@@ -357,15 +363,44 @@ def select_items(preset: str | None, target: str | None) -> list[dict[str, Any]]
     return [it for it in DOWNLOADS if it["group"] == t]
 
 
-def _download_local_file(url: str, dest: Path, expected_bytes: int = 0) -> None:
+@contextmanager
+def _destination_lock(dest: Path):
+    """Fail closed on concurrent/stale owners; never remove another owner's lock."""
     dest.parent.mkdir(parents=True, exist_ok=True)
-    existing = dest.stat().st_size if dest.is_file() else 0
-    if expected_bytes > 0 and existing == expected_bytes:
-        print(f"[OK] Already complete: {dest.name} ({existing:,} bytes)")
+    lock = dest.with_name(dest.name + '.download-lock')
+    try:
+        fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    except FileExistsError as exc:
+        raise RuntimeError(f'Download destination is locked: {lock}. If interrupted, confirm its owner has stopped before removing this lock.') from exc
+    try:
+        with os.fdopen(fd, 'w') as stream:
+            stream.write(str(os.getpid()))
+        yield
+    finally:
+        lock.unlink(missing_ok=True)
+
+
+def _download_local_file(url: str, dest: Path, expected_bytes: int = 0, sha256: str = "", *, cache_path: Path | None = None, rehash: bool = False) -> None:
+    with _destination_lock(dest):
+        _download_local_file_locked(url, dest, expected_bytes, sha256, cache_path=cache_path, rehash=rehash)
+
+
+def _download_local_file_locked(url: str, dest: Path, expected_bytes: int = 0, sha256: str = "", *, cache_path: Path | None = None, rehash: bool = False) -> None:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    final = dest
+    if final.is_file():
+        result = verify_file(final, expected_bytes, sha256, cache_path=cache_path, rehash=rehash)
+        if result['status'] not in {'verified', 'size_only', 'unverified'}:
+            raise RuntimeError(f"Existing model was preserved: {result}. Move it aside explicitly before retrying.")
+        print(f"[{result['status']}] Already present: {final.name}")
         return
+    # Resume only our staging file, never modify a published weight in place.
+    dest = final.with_name(final.name + '.part')
+    if dest.is_symlink() or (dest.exists() and (not dest.is_file() or dest.stat().st_nlink != 1)):
+        raise RuntimeError(f'Unsafe linked staging file preserved: {dest}')
+    existing = dest.stat().st_size if dest.is_file() else 0
     if expected_bytes > 0 and existing > expected_bytes:
-        dest.unlink()
-        existing = 0
+        raise RuntimeError(f"Oversized staging file preserved: {dest}; move it aside before retrying")
 
     headers = {"User-Agent": "GameAssetStudio-ModelDownloader/1.0"}
     mode = "wb"
@@ -376,25 +411,46 @@ def _download_local_file(url: str, dest: Path, expected_bytes: int = 0) -> None:
     else:
         print(f"[DOWNLOAD] {dest.name}...")
 
-    req = urllib.request.Request(url, headers=headers)
-    with urllib.request.urlopen(req, timeout=120) as resp:
-        if existing > 0 and getattr(resp, "status", 200) == 200:
-            mode = "wb"
-            existing = 0
-        with dest.open(mode) as fh:
-            shutil.copyfileobj(resp, fh, length=4 * 1024 * 1024)
+    if not (expected_bytes > 0 and existing == expected_bytes):
+        req = urllib.request.Request(url, headers=headers)
+        with urllib.request.urlopen(req, timeout=120) as resp:
+            if existing > 0 and getattr(resp, "status", 200) == 200:
+                mode = "wb"
+                existing = 0
+            with dest.open(mode) as fh:
+                shutil.copyfileobj(resp, fh, length=4 * 1024 * 1024)
 
     actual = dest.stat().st_size
     if expected_bytes > 0 and actual != expected_bytes:
         raise RuntimeError(f"Size mismatch for {dest}: got {actual} bytes, expected {expected_bytes}")
-    print(f"[VERIFIED] {dest.name} ({actual:,} bytes)")
+    result = verify_file(dest, expected_bytes, sha256, rehash=True)
+    if result['status'] not in {'verified', 'size_only', 'unverified'}:
+        raise RuntimeError(f"Downloaded staging file failed verification: {result}")
+    # link is atomic and refuses to clobber a destination created by another downloader.
+    os.link(dest, final)
+    dest.unlink()
+    print(f"[{result['status']}] {final.name} ({actual:,} bytes)")
 
 
 def _download_in_docker(container: str, item: dict[str, Any]) -> None:
+    dest = '/workspace/ComfyUI/models/' + str(item['rel_dest']).lstrip('/')
+    lock = dest + '.download-lock'
+    subprocess.run(['docker', 'exec', container, 'mkdir', '-p', dest.rsplit('/', 1)[0]], check=True)
+    claim = subprocess.run(['docker', 'exec', container, 'mkdir', lock], capture_output=True)
+    if claim.returncode:
+        raise RuntimeError(f'Docker download destination is locked: {lock}. Confirm the owner has stopped before removing a stale lock.')
+    try:
+        _download_in_docker_locked(container, item)
+    finally:
+        subprocess.run(['docker', 'exec', container, 'rmdir', lock], check=True)
+
+
+def _download_in_docker_locked(container: str, item: dict[str, Any]) -> None:
     rel = str(item["rel_dest"]).lstrip("/")
     docker_dest = f"/workspace/ComfyUI/models/{rel}"
     docker_parent = docker_dest.rsplit("/", 1)[0]
     expected = int(item["expected_bytes"])
+    sha256 = str(item.get("sha256") or "")
     leaf = rel.rsplit("/", 1)[-1]
 
     subprocess.run(["docker", "exec", container, "mkdir", "-p", docker_parent], check=True)
@@ -407,23 +463,29 @@ def _download_in_docker(container: str, item: dict[str, Any]) -> None:
     existing = int(stat_res.stdout.strip() or "-1")
     if existing >= 0:
         if expected > 0 and existing == expected:
-            print(f"[OK] Already complete in Docker: {leaf} ({existing:,} bytes)")
+            result = _verify_docker_file(container, docker_dest, expected, sha256)
+            if result['status'] not in {'size_only', 'verified'}:
+                raise RuntimeError(f"Existing Docker model preserved: {result}")
+            print(f"[{result['status']}] Already complete in Docker: {leaf}")
             return
-        if expected > 0 and existing > expected:
-            subprocess.run(["docker", "exec", container, "rm", "-f", docker_dest], check=True)
-        else:
-            print(f"[RESUME -> Docker] {leaf} ({existing / (1024 ** 2):.1f} MiB)...")
-    else:
-        print(f"[DOWNLOAD -> Docker] {item['name']}...")
-
-    subprocess.run(
+        raise RuntimeError(f"Existing Docker model preserved: {docker_dest}; move it aside explicitly before retrying")
+    final_dest = docker_dest
+    docker_dest += '.part'
+    # Refuse symlinks and multiply linked stages before curl can write them.
+    stage_check = subprocess.run(['docker', 'exec', container, 'sh', '-c',
+        'test ! -L "$1" && { test ! -e "$1" || { test -f "$1" && test "$(stat -c %h "$1")" = 1; }; }', 'sh', docker_dest])
+    if stage_check.returncode:
+        raise RuntimeError(f'Unsafe linked Docker staging file preserved: {docker_dest}')
+    stage = _verify_docker_file(container, docker_dest, expected, sha256)
+    if stage['status'] not in {'size_only', 'verified'}:
+        subprocess.run(
         [
             "docker", "exec", container,
             "curl", "-L", "-C", "-", "--fail", "--retry", "3", "--retry-delay", "5",
             "-o", docker_dest, str(item["url"]),
         ],
-        check=True,
-    )
+            check=True,
+        )
     verify_res = subprocess.run(
         ["docker", "exec", container, "stat", "-c", "%s", docker_dest],
         capture_output=True,
@@ -433,7 +495,31 @@ def _download_in_docker(container: str, item: dict[str, Any]) -> None:
     actual = int(verify_res.stdout.strip())
     if expected > 0 and actual != expected:
         raise RuntimeError(f"Docker size mismatch for {docker_dest}: got {actual}, expected {expected}")
-    print(f"[VERIFIED in Docker] {leaf} ({actual:,} bytes)")
+    result = _verify_docker_file(container, docker_dest, expected, sha256)
+    if result['status'] not in {'size_only', 'verified'}:
+        raise RuntimeError(f"Docker staging file failed verification: {result}")
+    subprocess.run(['docker','exec',container,'ln',docker_dest,final_dest],check=True)
+    subprocess.run(['docker','exec',container,'rm','--',docker_dest],check=True)
+    print(f"[{result['status']}] {leaf} ({actual:,} bytes)")
+
+
+def _verify_docker_file(container: str, dest: str, expected_bytes: int, sha256: str = "") -> dict:
+    stat = subprocess.run(['docker','exec',container,'stat','-c','%s:%y:%z:%i',dest], capture_output=True, text=True)
+    if stat.returncode:
+        return {'file':dest, 'status':'missing', 'cached':False}
+    identity = stat.stdout.strip()
+    size = int(identity.split(":",1)[0])
+    if expected_bytes and size != expected_bytes:
+        return {'file':dest, 'status':'size_mismatch', 'bytes':size, 'cached':False}
+    if not sha256:
+        return {'file':dest, 'status':'size_only' if expected_bytes else 'unverified', 'cached':False}
+    hashed = subprocess.run(['docker','exec',container,'sha256sum',dest],capture_output=True,text=True,check=True)
+    actual = hashed.stdout.split()[0].lower()
+    after = subprocess.run(['docker','exec',container,'stat','-c','%s:%y:%z:%i',dest],capture_output=True,text=True,check=True)
+    if after.stdout.strip() != identity:
+        return {'file':dest, 'status':'changed_during_verification', 'cached':False}
+    return {'file':dest, 'status':'verified' if actual == sha256.lower() else 'checksum_mismatch',
+            'sha256':actual, 'cached':False}
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -458,6 +544,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--container", default="game-asset-studio", help="Docker container name for --in-docker.")
     p.add_argument("--models-dir", type=Path, default=ROOT_DIR / "models", help="Local destination models directory.")
     p.add_argument("--dry-run", action="store_true", help="Print selected files and total GB without downloading.")
+    p.add_argument('--verify-only', action='store_true', help='Read selected installed files; never download, repair or replace weights.')
+    p.add_argument('--verification', choices=('size','sha256'), default='size', help='SHA-256 requires a trusted digest; missing digests are reported, never passed.')
+    p.add_argument('--checksum-manifest', type=Path, help='Trusted local JSON map of catalog relative paths to SHA-256 digests.')
+    p.add_argument('--verification-cache', type=Path, default=ROOT_DIR/'output'/'_model_verification.json', help='Local metadata-keyed hash cache; Docker hashes are always fresh.')
+    p.add_argument('--rehash', action='store_true', help='Bypass cached local SHA-256 results for an explicit audit.')
     return p
 
 
@@ -473,7 +564,9 @@ def main(argv: list[str] | None = None) -> int:
     if any(str(it.get("group")) == "minimax_h3" for it in items):
         print(
             "[LICENSE NOTICE] MiniMax H3 is opt-in and governed by the MiniMax H3 Community License, "
-            "which excludes the EU, UK, US, and South Korea without separate MiniMax authorization. "
+            "and Acceptable Use Policy (Exhibit A). In the EU, UK, US and South Korea, you need your own "
+            "authorisation from MiniMax. Studio permission does not transfer. "
+            "https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE "
             "Use --preset anim (Apache 2.0 Wan 2.2) in excluded territories."
         )
 
@@ -482,6 +575,28 @@ def main(argv: list[str] | None = None) -> int:
             gb = int(it["expected_bytes"]) / (1024 ** 3)
             print(f"  - {it['rel_dest']} ({gb:.2f} GiB) [{it['group']}]")
         return 0
+
+    checksums = {}
+    if args.checksum_manifest:
+        import re
+        checksums = json.loads(args.checksum_manifest.read_text(encoding='utf-8'))
+        if not isinstance(checksums, dict) or any(not isinstance(v,str) or not re.fullmatch('[a-fA-F0-9]{64}',v) for v in checksums.values()):
+            raise ValueError('Checksum manifest must map catalog paths to 64-character SHA-256 digests')
+        known = {item['rel_dest'] for item in DOWNLOADS}
+        if set(checksums)-known:
+            raise ValueError('Checksum manifest contains paths outside the Community model catalog')
+    items = [{**item, 'sha256': checksums.get(item['rel_dest'], item.get('sha256','')) if args.verification=='sha256' else ''} for item in items]
+    if args.verify_only:
+        failed = False
+        for item in items:
+            result = (_verify_docker_file(args.container, '/workspace/ComfyUI/models/'+item['rel_dest'], int(item['expected_bytes']), item['sha256'])
+                      if args.in_docker else verify_file(args.models_dir/item['rel_dest'], int(item['expected_bytes']), item['sha256'],
+                                                        cache_path=args.verification_cache, rehash=args.rehash))
+            print(json.dumps(result))
+            failed |= result['status'] not in ({'verified'} if args.verification=='sha256' else {'verified','size_only'})
+        return int(failed)
+    if args.verification == 'sha256' and any(not item['sha256'] for item in items):
+        raise ValueError('SHA-256 requested but trusted hashes are missing; provide --checksum-manifest or use --verification size')
 
     for wf in WORKFLOWS:
         wf_dest = ROOT_DIR / wf["dest"]
@@ -492,9 +607,9 @@ def main(argv: list[str] | None = None) -> int:
             _download_in_docker(args.container, it)
         else:
             dest = Path(args.models_dir) / str(it["rel_dest"])
-            _download_local_file(str(it["url"]), dest, int(it["expected_bytes"]))
+            _download_local_file(str(it["url"]), dest, int(it["expected_bytes"]), it["sha256"], cache_path=args.verification_cache, rehash=args.rehash)
 
-    print("\nAll requested downloads verified successfully!")
+    print("\nAll requested downloads completed with the selected verification level.")
     return 0
 
 

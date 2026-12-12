@@ -96,8 +96,8 @@ def test_create_directional_kit_synthetic_8dir_and_qa(tmp_path: Path) -> None:
     assert sheet_path.is_file()
     with Image.open(sheet_path) as sim:
         assert sim.size == (8 * 128, 128)
-    assert kit["qa_summary"]["flagged_count"] == 0
-    assert kit["qa_summary"]["avg_score"] >= 90
+    assert "procedural_motion_not_articulated" in kit["qa_summary"]["flags"]
+    assert kit["qa_summary"]["technical_grade"] != "pass"
     mirrored_count = sum(1 for d in kit["directions"] if str(d["source_kind"]).startswith("mirrored_"))
     assert mirrored_count == 3
 

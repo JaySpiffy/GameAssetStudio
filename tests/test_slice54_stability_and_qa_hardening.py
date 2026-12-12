@@ -337,10 +337,10 @@ def test_directional_qa_catches_same_facing_ew_and_ns_face_collapse(tmp_path: Pa
 
 def test_wait_for_job_default_timeout_and_skill_parity() -> None:
     tools = {t["name"]: t for t in mcp_server.TOOLS}
-    assert len(tools) == 126
+    assert len(tools) >= 126
     assert tools["wait_for_job"]["inputSchema"]["properties"]["timeout_s"]["default"] == 120
 
-    skill_txt = (ROOT / "skills" / "game-asset-studio" / "SKILL.md").read_text(encoding="utf-8")
+    skill_txt = (ROOT / "skills" / "game-asset-studio" / "SKILL.md").read_text(encoding="utf-8") + "\n" + "\n".join(p.read_text(encoding="utf-8") for p in ((ROOT / "skills" / "game-asset-studio" / "SKILL.md").parent / "references").glob("*.md"))
     ref_txt = (ROOT / "skills" / "game-asset-studio" / "references" / "profiles_and_enums.md").read_text(encoding="utf-8")
     assert "timeout_s=120" in skill_txt
     assert "same_facing_e_w" in skill_txt

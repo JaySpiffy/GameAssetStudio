@@ -277,7 +277,7 @@ def _build_godot_rig_animation_library_tres(
         "",
         *sub_blocks,
         "[resource]",
-        f'data = {{\n{", ".join(anim_entries)}\n}}',
+        f'_data = {{\n{", ".join(anim_entries)}\n}}',
         "",
     ]
     return "\n".join(lines)
@@ -290,6 +290,7 @@ def _build_godot_live_rig_tscn_and_gd(
     res_root: str,
     part_res_map: dict[tuple[str, str], str],
     *,
+    direction_textures: dict[str, dict[str, str]] | None = None,
     skinned_mesh: dict[str, Any] | None = None,
     skinned_tex_res: str = "",
 ) -> tuple[str, str, str]:
@@ -418,18 +419,23 @@ def _build_godot_live_rig_tscn_and_gd(
     slot_nodes: list[str] = []
     slot_paths_for_gd: dict[str, str] = {}
     loadout_res_paths: dict[str, dict[str, str]] = {}
+    hidden_slots = {s["slot"] for s in char_data.get("slots", []) if not s.get("visible", True)}
+    part_transforms: dict[str, list[float]] = {}
     slot_var_by_key = {
         (str(s["slot"]), str(v.get("variant_id") or "")): v
         for s in char_data.get("slots", [])
         for v in s.get("variants", [])
     }
 
+    def covered_by_skin(variant: dict[str, Any] | None) -> bool:
+        return bool(has_skinned_poly and variant and variant.get("source_kind") == "heuristic_split")
+
     for lo_name, lo_map in (char_data.get("loadouts") or {}).items():
         loadout_res_paths[lo_name] = {}
         for sname, vid in lo_map.items():
-            if (sname, vid) in part_res_map:
+            if sname not in hidden_slots and (sname, vid) in part_res_map:
                 v_meta = slot_var_by_key.get((sname, vid)) or {}
-                if has_skinned_poly and str(v_meta.get("source_kind") or "") == "heuristic_split":
+                if covered_by_skin(v_meta):
                     continue
                 loadout_res_paths[lo_name][sname] = part_res_map[(sname, vid)]
 
@@ -459,11 +465,26 @@ def _build_godot_live_rig_tscn_and_gd(
 
         var_obj = next((v for v in s.get("variants", []) if v.get("variant_id") == eq_vid), None)
         pov = raw_piv_ovr.get(sname) if isinstance(raw_piv_ovr.get(sname), dict) else {}
+        # Runtime outfit changes need the selected part's anchor and size, even
+        # when that slot is empty at export time. Use the same data for the scene.
+        for variant in s.get("variants", []):
+            path = part_res_map.get((sname, variant.get("variant_id")))
+            if not path or covered_by_skin(variant):
+                continue
+            with Image.open(cdir / variant["file"]) as part:
+                px = float(pov.get("pivot_x", variant.get("pivot_x", part.width / 2)))
+                py = float(pov.get("pivot_y", variant.get("pivot_y", part.height / 2)))
+                part_transforms[path] = [
+                    round(float(pov.get("offset_x", variant.get("offset_x", 0.0))) * csz, 2),
+                    round(float(pov.get("offset_y", variant.get("offset_y", 0.0))) * csz, 2),
+                    round(part.width / 2 - px, 2), round(part.height / 2 - py, 2),
+                    float(variant.get("scale", 1.0)) * csz / max(32.0, float(variant.get("ref_canvas", 256))),
+                ]
         tex_line = ""
         off_x, off_y = 0.0, 0.0
         spr_off_x, spr_off_y = 0.0, 0.0
         scale_val = 1.0
-        if var_obj and (sname, eq_vid) in part_res_map:
+        if var_obj and not covered_by_skin(var_obj) and (sname, eq_vid) in part_res_map:
             key = (sname, eq_vid)
             if key not in ext_by_part:
                 eid = f"{ext_idx}_{_safe_gd_name(sname)}_{_safe_gd_name(eq_vid)}"
@@ -471,16 +492,7 @@ def _build_godot_live_rig_tscn_and_gd(
                 ext_by_part[key] = eid
                 ext_lines.append(f'[ext_resource type="Texture2D" path="{part_res_map[key]}" id="{eid}"]')
             tex_line = f'texture = ExtResource("{ext_by_part[key]}")\n'
-            off_x = round(float(pov.get("offset_x", var_obj.get("offset_x", 0.0))) * csz, 2)
-            off_y = round(float(pov.get("offset_y", var_obj.get("offset_y", 0.0))) * csz, 2)
-            scale_val = float(var_obj.get("scale", 1.0)) * (csz / float(var_obj.get("ref_canvas", 256)))
-            part_file = (cdir / str(var_obj.get("file") or "")).resolve()
-            if part_file.is_file():
-                with Image.open(part_file) as pim:
-                    pv_x = float(pov.get("pivot_x", var_obj.get("pivot_x", pim.width * 0.5)))
-                    pv_y = float(pov.get("pivot_y", var_obj.get("pivot_y", pim.height * 0.5)))
-                    spr_off_x = round(pim.width * 0.5 - pv_x, 2)
-                    spr_off_y = round(pim.height * 0.5 - pv_y, 2)
+            off_x, off_y, spr_off_x, spr_off_y, scale_val = part_transforms[part_res_map[key]]
 
         tint_hx = str(raw_tints.get(sname) or "").strip()
         tint_gd = _hex_to_gd_col(tint_hx)
@@ -489,7 +501,7 @@ def _build_godot_live_rig_tscn_and_gd(
         mod_line = f"modulate = {tint_gd}\n" if tint_gd else ""
 
         z_index = int((bones_by_id.get(bid) or {}).get("z", 40)) + int(s.get("z_bias", 0))
-        hide_heuristic_under_skin = has_skinned_poly and var_obj and str(var_obj.get("source_kind") or "") == "heuristic_split"
+        hide_heuristic_under_skin = covered_by_skin(var_obj)
         vis_line = "" if (s.get("visible", True) and not hide_heuristic_under_skin) else "visible = false\n"
         slot_nodes.extend([
             f'[node name="{s_node_name}" type="Sprite2D" parent="{parent_path}"]',
@@ -575,6 +587,9 @@ def _build_godot_live_rig_tscn_and_gd(
             if bid in bone_z_map:
                 dz[sname] = int(bone_z_map[bid]) + int(s.get("z_bias", 0))
         z_overrides_table[str(dir_k)] = dz
+    if char_data.get("rig_id") in ("humanoid_standard", "humanoid_15bone_ik"):
+        for direction, zmap in z_overrides_table.items():
+            zmap["cape_back"] = 54 if direction in ("n", "ne", "nw") else 12
     z_ovr_gd = json.dumps(z_overrides_table, indent=2)
 
     gd_txt = "\n".join([
@@ -590,8 +605,10 @@ def _build_godot_live_rig_tscn_and_gd(
         "@onready var skeleton_2d: Skeleton2D = $SkeletonRoot/RigOffset/Skeleton2D",
         "@onready var anim_player: AnimationPlayer = $AnimationPlayer",
         "",
+        f"const DIRECTION_TEXTURES: Dictionary = {json.dumps(direction_textures or {}, indent=2)}",
         f"const SLOT_NODE_PATHS: Dictionary = {slot_paths_gd}",
         f"const LOADOUT_TEXTURES: Dictionary = {loadouts_gd}",
+        f"const PART_TRANSFORMS: Dictionary = {json.dumps(part_transforms, indent=2)}",
         f"const SLOT_TINTS: Dictionary = {slot_tints_json}",
         f"const Z_OVERRIDES: Dictionary = {z_ovr_gd}",
         "",
@@ -611,6 +628,15 @@ def _build_godot_live_rig_tscn_and_gd(
         "\t\tvar node := get_node_or_null(SLOT_NODE_PATHS[sname]) as Sprite2D",
         "\t\tif node and zmap.has(sname):",
         "\t\t\tnode.z_index = int(zmap[sname])",
+        "\t\tif node and node.has_meta(\"base_texture\"):",
+        "\t\t\tnode.texture = facing_texture(node.get_meta(\"base_texture\") as Texture2D)",
+        "",
+        "func facing_texture(base: Texture2D) -> Texture2D:",
+        "\tif base == null or not DIRECTION_TEXTURES.has(base.resource_path):",
+        "\t\treturn base",
+        "\tvar facing: String = current_dir.replace(\"w\", \"e\")",
+        "\tvar path: String = DIRECTION_TEXTURES[base.resource_path].get(facing, \"\")",
+        "\treturn base if path.is_empty() else load(path) as Texture2D",
         "",
         "func set_equipment_slot(slot_name: String, tex: Texture2D, tint: Color = Color.WHITE) -> void:",
         "\tif not SLOT_NODE_PATHS.has(slot_name):",
@@ -618,7 +644,13 @@ def _build_godot_live_rig_tscn_and_gd(
         "\tvar node := get_node_or_null(SLOT_NODE_PATHS[slot_name]) as Sprite2D",
         "\tif node:",
         "\t\tvar eff_tint: Color = Color.html(SLOT_TINTS[slot_name]) if (tint == Color.WHITE and SLOT_TINTS.has(slot_name)) else tint",
-        "\t\tnode.texture = tex",
+        "\t\tif tex and PART_TRANSFORMS.has(tex.resource_path):",
+        "\t\t\tvar placement: Array = PART_TRANSFORMS[tex.resource_path]",
+        "\t\t\tnode.position = Vector2(placement[0], placement[1])",
+        "\t\t\tnode.offset = Vector2(placement[2], placement[3])",
+        "\t\t\tnode.scale = Vector2.ONE * float(placement[4])",
+        "\t\tnode.set_meta(\"base_texture\", tex)",
+        "\t\tnode.texture = facing_texture(tex)",
         "\t\tnode.visible = tex != null",
         "\t\tnode.modulate = eff_tint",
         "",
@@ -676,13 +708,14 @@ def export_modular_character_pack(
     res_root = export_formats.normalize_godot_res_root(godot_res_root, slug) if engine == "godot4" else None
 
     packs_root.mkdir(parents=True, exist_ok=True)
-    pack_dir = (packs_root / pack_id).resolve()
+    pack_dir = export_formats.pack_directory(packs_root / pack_id)
     pack_dir.mkdir(parents=True, exist_ok=True)
 
     tex_files: list[str] = []
     aseprite_files: list[str] = []
     clips_for_tres: list[dict[str, Any]] = []
     part_res_map: dict[tuple[str, str], str] = {}
+    direction_textures: dict[str, dict[str, str]] = {}
 
     # 1. Copy separated layered equipment part PNGs
     for s in char_data.get("slots", []):
@@ -697,6 +730,16 @@ def export_modular_character_pack(
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src, dst)
             tex_files.append(dst_rel)
+            for facing in modular_character.VIEW_KEYS:
+                view = modular_character.part_view_path(src, v, facing)
+                if view == src:
+                    continue
+                view_rel = f"textures/parts/{sname}/views/{facing}/{src.name}"
+                (pack_dir / view_rel).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(view, pack_dir / view_rel)
+                tex_files.append(view_rel)
+                if res_root:
+                    direction_textures.setdefault(f"{res_root}/{dst_rel}", {})[facing] = f"{res_root}/{view_rel}"
             if res_root:
                 part_res_map[(sname, str(v["variant_id"]))] = f"{res_root}/{dst_rel}"
 
@@ -747,6 +790,11 @@ def export_modular_character_pack(
                         "variant_id": v["variant_id"],
                         "label": v.get("label"),
                         "texture_file": f"textures/parts/{s['slot']}/{Path(v['file']).name}",
+                        "direction_textures": {
+                            facing: f"textures/parts/{s['slot']}/views/{facing}/{Path(v['file']).name}"
+                            for facing in modular_character.VIEW_KEYS
+                            if f"textures/parts/{s['slot']}/views/{facing}/{Path(v['file']).name}" in tex_files
+                        },
                         "pivot_x": v.get("pivot_x"),
                         "pivot_y": v.get("pivot_y"),
                         "scale": v.get("scale", 1.0),
@@ -867,6 +915,7 @@ shape = SubResource("CircleShape2D_body")
             rig,
             res_root,
             part_res_map,
+            direction_textures=direction_textures,
             skinned_mesh=skinned_mesh_obj,
             skinned_tex_res=skinned_tex_res,
         )

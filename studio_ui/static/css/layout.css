@@ -43,7 +43,7 @@
   color: #ffffff;
   flex-shrink: 0;
 }
-.brand-title { font-weight: 800; font-size: 14.5px; letter-spacing: -0.015em; white-space: nowrap; }
+.brand-title { font-weight: 800; font-size: 13.5px; letter-spacing: -0.015em; white-space: nowrap; }
 .brand-sub { font-size: 10.5px; color: var(--muted); white-space: nowrap; }
 
 .nav-pills {

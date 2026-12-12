@@ -1,80 +1,66 @@
-FROM python:3.12-slim
-
-ENV DEBIAN_FRONTEND=noninteractive
-ENV PYTHONUNBUFFERED=1
+FROM python:3.11-slim@sha256:7032841967d07aa3353905945dc186901c89b6b319c61425f4439f677a4a8a34 AS audio-base
+ENV DEBIAN_FRONTEND=noninteractive PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 ENV PYTHONPATH=/workspace:/opt/ACE-Step-1.5
-ENV AUDIO_PORT=8192
-ENV AUDIO_MODELS_DIR=/workspace/models/audio
-
+ENV AUDIO_PORT=8192 AUDIO_MODELS_DIR=/workspace/models/audio
+ENV STUDIO_AUDIO_ENV_ROOT=/opt/studio-audio-envs
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    git \
-    curl \
-    ffmpeg \
-    libsndfile1 \
-    sox \
-    libsox-fmt-all \
-    build-essential \
-    ca-certificates \
+    git curl ffmpeg libsndfile1 sox libsox-fmt-all build-essential ca-certificates \
     && rm -rf /var/lib/apt/lists/*
-
 WORKDIR /workspace
+# Matched Blackwell-capable pair shared by Qwen, Stable Audio and ACE-Step.
+# Legacy engines override this pair only inside their own environment.
+RUN --mount=type=cache,target=/root/.cache/pip pip install \
+    --extra-index-url https://download.pytorch.org/whl/cu128 \
+    torch==2.10.0+cu128 torchaudio==2.10.0+cu128 numpy==1.26.4 \
+    aiohttp packaging soundfile pillow && pip check
+# Preserve the established explicit model-setup command in base Python.
+RUN --mount=type=cache,target=/root/.cache/pip pip install huggingface-hub==0.36.2 && pip check
+COPY studio_audio/requirements /opt/studio-audio-requirements
+COPY scripts/verify_audio_environment.py scripts/collect_audio_notices.py /opt/studio-audio-build/
+COPY studio_audio/notices /opt/studio-audio-build/audio_notices
+COPY studio_audio/profile_worker.py /opt/studio-audio-build/studio_audio/profile_worker.py
 
-# Install PyTorch CUDA 13.0 wheel matching RTX 5070 Ti (Blackwell sm_120)
-RUN pip3 install --no-cache-dir \
-    torch torchvision torchaudio \
-    --index-url https://download.pytorch.org/whl/cu130
+FROM audio-base AS audio-qwen
+RUN --mount=type=cache,target=/root/.cache/pip \
+    python -m venv --system-site-packages /opt/studio-audio-envs/qwen \
+    && /opt/studio-audio-envs/qwen/bin/pip install --extra-index-url https://download.pytorch.org/whl/cu128 -r /opt/studio-audio-requirements/qwen.txt \
+    && /opt/studio-audio-envs/qwen/bin/python /opt/studio-audio-build/verify_audio_environment.py --profile qwen --output /opt/studio-audio-envs/qwen/installation.json \
+    && /opt/studio-audio-envs/qwen/bin/python /opt/studio-audio-build/collect_audio_notices.py --output /usr/local/share/game-asset-studio/notices/qwen
 
-# Core audio DSP, pinned Transformers/Diffusers/HF Hub compatibility stack, and aiohttp server deps
-RUN pip3 install --no-cache-dir \
-    aiohttp \
-    numpy \
-    scipy \
-    soundfile \
-    librosa \
-    omegaconf \
-    pyyaml \
-    tqdm \
-    "huggingface-hub==0.36.2" \
-    safetensors \
-    einops \
-    "transformers==4.57.3" \
-    "diffusers==0.35.2" \
-    "accelerate==1.12.0" \
-    sentencepiece \
-    protobuf \
-    sox \
-    onnx \
-    onnxruntime \
-    resemble-perth \
-    conformer \
-    pyloudnorm \
-    pykakasi \
-    torchlibrosa \
-    "datasets==3.6.0"
+FROM audio-qwen AS audio-stable
+RUN --mount=type=cache,target=/root/.cache/pip \
+    python -m venv --system-site-packages /opt/studio-audio-envs/stable \
+    && /opt/studio-audio-envs/stable/bin/pip install --extra-index-url https://download.pytorch.org/whl/cu128 -r /opt/studio-audio-requirements/stable.txt \
+    && /opt/studio-audio-envs/stable/bin/python /opt/studio-audio-build/verify_audio_environment.py --profile stable --output /opt/studio-audio-envs/stable/installation.json \
+    && /opt/studio-audio-envs/stable/bin/python /opt/studio-audio-build/collect_audio_notices.py --output /usr/local/share/game-asset-studio/notices/stable
 
-# Slice 61-63 model frontends + lightweight sub-deps (--no-deps preserves cu130 torch + pinned transformers/diffusers)
-RUN pip3 install --no-cache-dir --no-deps \
-    stable-audio-tools \
-    tangoflux \
-    qwen-tts \
-    chatterbox-tts \
-    s3tokenizer \
-    spacy-pkuseg \
-    alias-free-torch \
-    auraloss \
-    descript-audio-codec \
-    einops-exts \
-    ema-pytorch \
-    encodec \
-    k-diffusion \
-    local-attention \
-    PyWavelets \
-    v-diffusion-pytorch \
-    vector-quantize-pytorch \
-    && git clone --depth 1 https://github.com/ACE-Step/ACE-Step-1.5.git /opt/ACE-Step-1.5
+FROM audio-stable AS audio-chatterbox
+RUN --mount=type=cache,target=/root/.cache/pip \
+    python -m venv /opt/studio-audio-envs/chatterbox \
+    && /opt/studio-audio-envs/chatterbox/bin/pip install -r /opt/studio-audio-requirements/chatterbox.txt \
+    && /opt/studio-audio-envs/chatterbox/bin/python /opt/studio-audio-build/verify_audio_environment.py --profile chatterbox --output /opt/studio-audio-envs/chatterbox/installation.json \
+    && /opt/studio-audio-envs/chatterbox/bin/python /opt/studio-audio-build/collect_audio_notices.py --output /usr/local/share/game-asset-studio/notices/chatterbox
 
-RUN pip3 install --no-cache-dir loguru toml diskcache einx && pip3 install --no-cache-dir --no-deps peft hyper-connections torch-einops-utils
+FROM audio-chatterbox AS audio-tangoflux
+RUN --mount=type=cache,target=/root/.cache/pip \
+    python -m venv /opt/studio-audio-envs/tangoflux \
+    && /opt/studio-audio-envs/tangoflux/bin/pip install -r /opt/studio-audio-requirements/tangoflux.txt \
+    && /opt/studio-audio-envs/tangoflux/bin/python /opt/studio-audio-build/verify_audio_environment.py --profile tangoflux --output /opt/studio-audio-envs/tangoflux/installation.json \
+    && /opt/studio-audio-envs/tangoflux/bin/python /opt/studio-audio-build/collect_audio_notices.py --output /usr/local/share/game-asset-studio/notices/tangoflux
 
+FROM audio-tangoflux AS audio-runtime
+# Same public source revision audited in the prior isolated image; no moving branch.
+RUN git clone --no-checkout https://github.com/ACE-Step/ACE-Step-1.5.git /opt/ACE-Step-1.5 \
+    && git -C /opt/ACE-Step-1.5 checkout ca1e85fe9430179831e6bc6be790c332190a3866
+RUN --mount=type=cache,target=/root/.cache/pip \
+    python -m venv --system-site-packages /opt/studio-audio-envs/ace \
+    && /opt/studio-audio-envs/ace/bin/pip install --extra-index-url https://download.pytorch.org/whl/cu128 -r /opt/studio-audio-requirements/ace.txt \
+    && /opt/studio-audio-envs/ace/bin/python /opt/studio-audio-build/verify_audio_environment.py --profile ace --output /opt/studio-audio-envs/ace/installation.json \
+    && /opt/studio-audio-envs/ace/bin/python /opt/studio-audio-build/collect_audio_notices.py --output /usr/local/share/game-asset-studio/notices/ace
+COPY studio_audio /workspace/studio_audio
+COPY studio_runtime /workspace/studio_runtime
+COPY scripts/download_audio_models.py scripts/verify_audio_environment.py /workspace/scripts/
+# Runtime JIT caches belong in writable temporary storage, never in model mounts.
+ENV NUMBA_CACHE_DIR=/tmp/studio-audio-numba
 EXPOSE 8192
-
 CMD ["python3", "-u", "/workspace/studio_audio/server.py"]

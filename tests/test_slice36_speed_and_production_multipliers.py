@@ -61,11 +61,13 @@ def test_birefnet_cuda_limit_dynamic_shape_and_cached_session(
     model_path = tmp_path / "BiRefNet.onnx"
     model_path.write_bytes(b"onnx-placeholder")
 
-    # 1. create_session configures 2.5 GiB gpu_mem_limit on CUDAExecutionProvider
+    # 1. create_session configures an 8 GiB gpu_mem_limit on CUDAExecutionProvider
     captured_providers: list[Any] = []
 
     class _FakeOrtSess:
-        def __init__(self, _path: str, providers: list[Any]):
+        def disable_fallback(self): pass
+
+        def __init__(self, _path: str, providers: list[Any], sess_options):
             captured_providers.append(providers)
             self._providers = ["CUDAExecutionProvider", "CPUExecutionProvider"]
 
@@ -74,10 +76,13 @@ def test_birefnet_cuda_limit_dynamic_shape_and_cached_session(
 
     monkeypatch.setattr(birefnet_cutout.ort, "get_available_providers", lambda: ["CUDAExecutionProvider", "CPUExecutionProvider"])
     monkeypatch.setattr(birefnet_cutout.ort, "InferenceSession", _FakeOrtSess)
+    from studio_runtime import execution_policy as ep
+    monkeypatch.setattr(ep, "board_sample", lambda: ep.MemorySample(16384, 14000, 0, 0))
+    monkeypatch.delenv("STUDIO_CPU_ONLY", raising=False)  # Mocked provider configuration only.
     birefnet_cutout.create_session(model_path)
     cuda_cfg = next(p[1] for p in captured_providers[0] if isinstance(p, tuple) and p[0] == "CUDAExecutionProvider")
-    assert "gpu_mem_limit" not in cuda_cfg
-    assert cuda_cfg["arena_extend_strategy"] == "kSameAsRequested"
+    assert cuda_cfg["gpu_mem_limit"] == str(8192 * ep.MIB)
+    assert cuda_cfg["arena_extend_strategy"] == "kNextPowerOfTwo"
 
     # 2. predict_alpha_birefnet snaps static 1024 input shapes and uses 512 on dynamic shapes
     seen_shapes: list[tuple[int, ...]] = []

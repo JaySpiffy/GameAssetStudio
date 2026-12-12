@@ -9,6 +9,12 @@ description: >-
 
 # 2D Game Art Direction & Anti-AI-Slop Rules
 
+For Studio-backed work, first check the connected release and capabilities using
+[the shared Studio workflow](../game-asset-studio/SKILL.md). In slim MCP, discover
+a tool before assuming it is unavailable. These 2D craft rules apply across
+editions; tool availability follows the connected installation.
+
+
 Every generated sprite, tile, backdrop, UI box, and screenshot must satisfy these **6 visual craft laws**. Technical pass rates (`validate_export_pack` / `QA 100`) do NOT excuse an AI-looking game.
 
 > **Pick ONE Visual Track upfront and never mix them:**

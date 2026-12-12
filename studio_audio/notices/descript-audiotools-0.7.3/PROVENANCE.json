@@ -1,0 +1,17 @@
+{
+  "package": "descript-audiotools",
+  "version": "0.7.3",
+  "commit": "784f87b7679daee82ee7bb25770d5bd51a977bb6",
+  "source_archive": {
+    "archive_info": {
+      "hash": "sha256=0983af363f80f8e3c44fe4fa19083ed2776c2c89f2d07660104e80329cedbf47",
+      "hashes": {
+        "sha256": "0983af363f80f8e3c44fe4fa19083ed2776c2c89f2d07660104e80329cedbf47"
+      }
+    },
+    "url": "https://github.com/descriptinc/audiotools/archive/784f87b7679daee82ee7bb25770d5bd51a977bb6.tar.gz"
+  },
+  "notice_sha256": "e4075451f4ce5837e89240b4d6761d49e2ee03bdaf776f2f46a6249e65ebafa8",
+  "notice_source": "Installed 0.7.3 wheel dist-info/licenses/LICENSE from normal pip installation of pinned archive.",
+  "scope": "Applies to 0.7.3 only; does not retroactively clear 0.7.2. The build collector also collects the embedded installed licence."
+}

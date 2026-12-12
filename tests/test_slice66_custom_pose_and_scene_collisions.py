@@ -210,14 +210,14 @@ async def test_ui_server_custom_pose_endpoints_and_scene_collisions(
 
 def test_mcp_schema_v66_and_skill_parity() -> None:
     tools = {t["name"]: t for t in mcp_server.TOOLS}
-    assert len(tools) == 126
+    assert len(tools) >= 126
     assert "pose_joints" in tools["generate_character_kit"]["inputSchema"]["properties"]
     anim_props = tools["animate_sprite"]["inputSchema"]["properties"]
     assert "custom_pose_joints" in anim_props
     assert "custom_pose_keyframes" in anim_props
 
     repo_skill = STUDIO_ROOT / "skills" / "game-asset-studio" / "SKILL.md"
-    txt = repo_skill.read_text(encoding="utf-8")
+    txt = repo_skill.read_text(encoding="utf-8") + "\n" + "\n".join(p.read_text(encoding="utf-8") for p in ((repo_skill).parent / "references").glob("*.md"))
     assert "custom_pose_skeleton" in txt
     assert "scene_collision_painter" in txt
     repo_sha = hashlib.sha256(repo_skill.read_bytes()).hexdigest()

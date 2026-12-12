@@ -1,0 +1,15 @@
+# Used only by the Windows wizard. Each installation owns its images and containers.
+services:
+  comfyui:
+    image: "${COMPOSE_PROJECT_NAME}-core:local"
+    container_name: "${COMPOSE_PROJECT_NAME}-engine"
+    cpus: "${GAS_SETUP_CPUS}"
+  studio-ui:
+    image: "${COMPOSE_PROJECT_NAME}-core:local"
+    container_name: "${COMPOSE_PROJECT_NAME}-ui"
+  studio-audio:
+    image: "${COMPOSE_PROJECT_NAME}-audio:local"
+    container_name: "${COMPOSE_PROJECT_NAME}-audio"
+volumes:
+  game_asset_studio_models:
+    external: true

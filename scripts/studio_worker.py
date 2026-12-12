@@ -26,6 +26,9 @@ if str(STUDIO_ROOT) not in sys.path:
     sys.path.insert(0, str(STUDIO_ROOT))
 
 from scripts import studio as studio_cli  # noqa: E402
+from studio_runtime.runtime_diagnostics import build_identity
+
+LOADED_BUILD = build_identity()
 
 
 class _JsonLineLogStream(io.TextIOBase):
@@ -77,6 +80,16 @@ def _execute_batch_command(job_id: str, args: list[str], proto_out: io.TextIOBas
         stream.write(traceback.format_exc())
         rc = 1
     finally:
+        # Keep a session warm within the batch, never across a completed/failed job.
+        # Do not import ONNX solely for cleanup when this job never used it.
+        cutout_module = sys.modules.get("studio_runtime.birefnet_cutout")
+        if cutout_module is not None:
+            try:
+                with contextlib.redirect_stdout(stream), contextlib.redirect_stderr(stream):
+                    cutout_module.release_cached_session()
+            except Exception:
+                stream.write("[Session cleanup failed]\n" + traceback.format_exc())
+                rc = 1
         stream.flush()
     return rc
 
@@ -84,7 +97,7 @@ def _execute_batch_command(job_id: str, args: list[str], proto_out: io.TextIOBas
 def main() -> int:
     proto_out = sys.stdout
     # Keep subprocess child stdout pure JSON lines on protocol pipe even if libraries write elsewhere
-    _emit_proto(proto_out, {"event": "ready", "pid": os.getpid()})
+    _emit_proto(proto_out, {"event": "ready", "pid": os.getpid(), "build": LOADED_BUILD})
 
     while True:
         raw = sys.stdin.readline()

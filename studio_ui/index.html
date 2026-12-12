@@ -2,11 +2,13 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
+<link rel="icon" href="data:,">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>GameAssetStudio — AI Game Asset Creation Suite</title>
+<title>Spiffy Asset Studio — Community 1.3.0 Preview</title>
 <link rel="stylesheet" href="/static/css/tokens.css?v=slice47">
 <link rel="stylesheet" href="/static/css/layout.css?v=slice47">
 <link rel="stylesheet" href="/static/css/components.css?v=slice47">
+<link rel="stylesheet" href="/static/css/runtime_diagnostics.css?v=121">
 </head>
 <body class="ui-simple">
 
@@ -17,8 +19,8 @@
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg>
       </div>
       <div style="min-width:0">
-        <div class="brand-title">GameAssetStudio</div>
-        <div class="brand-sub">Local AI Game Art Suite</div>
+        <div class="brand-title">Spiffy Asset Studio</div>
+        <div class="brand-sub">Community 1.3 Preview</div>
       </div>
     </div>
 
@@ -131,6 +133,7 @@
           <span id="activityToggleText">Activity: Idle</span>
         </button>
 
+        <button type="button" class="btn btn-sm" id="runtimeDoctorBtn">Setup check</button>
         <button type="button" class="btn btn-sm" id="topbarCmdKBtn" title="Open Command Palette (Ctrl+K)">Search <kbd class="cmdk-kbd">Ctrl+K</kbd></button>
         <button type="button" class="btn btn-sm" id="topbarShortcutsBtn" title="Global Keyboard Shortcuts (?)">?</button>
 
@@ -669,6 +672,23 @@
             </div>
 
             <div>
+              <label class="field-label" for="animBodyType">Body type for motion</label>
+              <select class="input" id="animBodyType" aria-describedby="animBodyHint">
+                <option value="auto">Automatic from description</option>
+                <option value="humanoid">Humanoid / two-legged character</option>
+                <option value="quadruped">Four-legged</option>
+                <option value="multi_legged">Many-legged</option>
+                <option value="serpentine">Slithering</option>
+                <option value="amorphous">Soft body / slime</option>
+                <option value="flying">Flying with wings</option>
+                <option value="floating">Floating / hovering</option>
+                <option value="swimming">Swimming</option>
+                <option value="creature">Other / custom creature</option>
+              </select>
+              <small id="animBodyHint">Choose how it moves for imports or unusual creatures. Custom motion text replaces the preset instructions.</small>
+            </div>
+
+            <div>
               <label class="field-label" for="animCharSel">Character Identity Lock (Optional)</label>
               <select class="input" id="animCharSel"><option value="">None (match start frame)</option></select>
             </div>
@@ -685,23 +705,27 @@
 
             <div>
               <label class="field-label" for="animFramesSel">Target Frame Count</label>
-              <select class="input" id="animFramesSel">
+              <select class="input" id="animFramesSel" aria-describedby="animFramesHint animSheetSize">
                 <option value="6">6 frames</option>
                 <option value="8">8 frames</option>
                 <option value="12">12 frames</option>
                 <option value="16" selected>16 frames</option>
                 <option value="24">24 frames</option>
+                <option value="32">32 frames</option>
+                <option value="48">48 frames</option>
               </select>
+              <div class="field-hint" id="animFramesHint">More frames can smooth the motion but make larger sheets. At the same FPS, playback lasts longer.</div>
             </div>
 
             <div>
               <label class="field-label" for="animCellSizeSel">Export Cell Size</label>
-              <select class="input" id="animCellSizeSel">
+              <select class="input" id="animCellSizeSel" aria-describedby="animSheetSize">
                 <option value="64">64 px</option>
                 <option value="128">128 px</option>
                 <option value="256" selected>256 px</option>
                 <option value="384">384 px</option>
               </select>
+              <div class="field-hint" id="animSheetSize" role="status" aria-live="polite"></div>
             </div>
 
             <div>
@@ -712,6 +736,14 @@
                 <option value="ltx_video">LTX-Video (Fast Single-Pass)</option>
                 <option value="custom_workflow">Custom ComfyUI Workflow JSON</option>
               </select>
+              <div id="h3Terms" hidden role="region" aria-label="MiniMax H3 terms" style="margin-top:10px;line-height:1.5">
+                <strong>Powered by MiniMax H3</strong> &middot; Experimental, opt-in
+                <p>Read the <a href="https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">MiniMax H3 Community License</a>
+                and <a href="https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE#:~:text=Exhibit%20A%20%E2%80%94%20Acceptable%20Use%20Policy" target="_blank" rel="noopener noreferrer">Acceptable Use Policy (Exhibit A)</a>.</p>
+                <p>In the UK, EU, US and South Korea, you need your own authorisation from MiniMax to use H3 or its outputs. Studio's permission does not cover you. Choose Wan 2.2 if you do not have permission.</p>
+                <p>Respect privacy and consent, avoid harmful or deceptive content and identify AI-generated work when sharing it.</p>
+                <label><input type="checkbox" id="h3Consent" autocomplete="off"> I have read and agree to the licence and policy and have any required authorisation. Studio saves this for this local installation when I generate.</label>
+              </div>
             </div>
 
             <div>
@@ -777,9 +809,9 @@
               <div style="display:flex;gap:12px;align-items:center">
                 <div class="preview-thumb-box" id="animEndPreview"><span class="field-hint">End</span></div>
                 <div style="flex:1;min-width:0">
-                  <label class="field-label" for="animEndSel">Target End Keyframe (Optional FLF2V Target Pose)</label>
+                  <label class="field-label" for="animEndSel">Target pose (optional)</label>
                   <select class="input" id="animEndSel"><option value="">Single-frame motion (no end keyframe)</option></select>
-                  <div class="field-hint">Pick a target pose sprite (attack pose, KO/fallen pose, recoil pose, or custom transition end) for 2-keyframe Wan 2.2 synthesis.</div>
+                  <div class="field-hint" id="animTargetHint">Choose the pose the animation should reach.</div>
                 </div>
               </div>
             </div>
@@ -1252,6 +1284,7 @@
           </div>
 
           <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+            <label class="check-label"><input type="checkbox" id="audioFallbackChk"> Allow a procedural substitute if the selected engine fails (requires review)</label>
             <button type="button" class="btn btn-primary" id="audioGenerateBtn">Generate SFX</button>
           </div>
           </div>
@@ -1384,6 +1417,7 @@
                 </label>
               </div>
             </div>
+            <label class="check-label"><input type="checkbox" id="audioVoFallbackChk"> Allow a procedural substitute if the selected engine fails (requires review)</label>
             <button type="button" class="btn btn-primary" id="audioVoGenerateBtn">Generate Voice Line(s)</button>
           </div>
 
@@ -1445,6 +1479,7 @@
                 </label>
               </div>
             </div>
+            <label class="check-label"><input type="checkbox" id="audioMusicFallbackChk"> Allow a procedural substitute if the selected engine fails (requires review)</label>
             <button type="button" class="btn btn-primary" id="audioMusicGenerateBtn">Generate Looping Music Track</button>
           </div>
         </div>
@@ -3552,9 +3587,16 @@
 
 
 <script src="/static/js/app_core.js?v=slice47"></script>
-<script src="/static/js/app_studios.js?v=slice47"></script>
+<script src="/static/js/app_studios.js?v=121"></script>
 <script src="/static/js/app_workbench.js?v=slice47"></script>
 <script src="/static/js/app_canvas_stages.js?v=slice47"></script>
 <script src="/static/js/app_pro_editors.js?v=slice47"></script>
+<dialog id="runtimeDoctorDialog" class="runtime-doctor" aria-labelledby="runtimeDoctorTitle">
+  <header><h2 id="runtimeDoctorTitle">Local generation setup</h2><button type="button" class="btn btn-sm" id="runtimeDoctorClose">Close</button></header>
+  <p id="runtimeDoctorStatus" role="status"></p><ul id="runtimeDoctorChecks"></ul>
+  <details><summary>Runtime versions and models</summary><pre id="runtimeDoctorDetails"></pre></details>
+  <p>Model presence does not prove integrity. Use the model downloader's explicit verification mode for size or SHA-256 checks.</p>
+</dialog>
+<script src="/static/js/runtime_diagnostics.js?v=121"></script>
 </body>
 </html>

@@ -1,0 +1,8 @@
+tangoflux==0.1.0
+aiohttp
+packaging
+soundfile
+pillow
+numpy==1.26.4
+# datasets 2.21 imports this at runtime; newer wheels require NumPy 2.
+pyarrow==19.0.1

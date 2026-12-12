@@ -1,0 +1,5 @@
+.runtime-doctor { width: min(680px, 90vw); max-height: 80vh; overflow: auto; padding: 24px; background: #161b24; color: #e2e8f0; border: 1px solid #475569; border-radius: 12px; }
+.runtime-doctor::backdrop { background: #0009; }
+.runtime-doctor header { display: flex; align-items: center; justify-content: space-between; gap: 24px; }
+.runtime-doctor pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.runtime-doctor li { margin-block: 10px; }

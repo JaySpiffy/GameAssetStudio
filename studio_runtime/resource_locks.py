@@ -37,10 +37,9 @@ def resource_lock(key: str) -> Iterator[threading.RLock]:
 
 
 def unique_tmp_path(path: Path, suffix: str = ".tmp") -> Path:
-    """Generate a collision-free sibling temp path (PID + TID + random hex + suffix)."""
-    tag = f".{os.getpid()}.{threading.get_ident()}.{uuid.uuid4().hex[:8]}"
+    """Generate a unique sibling without repeating long asset names on Windows."""
     clean_suf = suffix if suffix.startswith(".") else f".{suffix}"
-    return path.with_name(f"{path.name}{tag}{clean_suf}")
+    return path.with_name(f".gas-{uuid.uuid4().hex}{clean_suf}")
 
 
 def atomic_write_bytes(path: Path, data: bytes) -> None:

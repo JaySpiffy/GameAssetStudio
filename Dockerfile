@@ -44,11 +44,18 @@ RUN git init /workspace/ComfyUI/custom_nodes/ComfyUI-GGUF \
 # Install GPU ONNX Runtime for MIT BiRefNet cutouts and aiohttp for the Studio UI/API server
 RUN pip3 install --no-cache-dir onnxruntime-gpu aiohttp
 
+# CPU articulation QA must be available in the shipped image, not only developer venvs.
+RUN pip3 install --no-cache-dir opencv-python-headless==5.1.0.95 \
+    && python3 -c "import cv2; assert callable(cv2.findTransformECC); print('CPU articulation QA OpenCV:', cv2.__version__)"
+
 # Optional SageAttention 2.x CUDA 13 build for selective Wan 2.2 acceleration across
 # Ampere (sm_86, RTX 30-series), Ada (sm_89, RTX 40-series), and Blackwell (sm_120, RTX 50-series).
 # Global sage-attention CLI flag remains disabled on CMD so Qwen-Image keeps native PyTorch bf16 SDPA;
 # StudioPatchSageAttention applies SageAttention 2.x selectively to Wan 2.2 UNETs when v2+ is present.
-ARG INSTALL_SAGEATTN2=1
+# Native PyTorch is the portable default. Compiling the optional kernels can fail on Docker Desktop.
+ARG INSTALL_SAGEATTN2=0
+# Bound concurrent CUDA compiler memory use on Docker Desktop.
+ARG SAGEATTN_BUILD_JOBS=2
 ARG SAGEATTN_REF=v2.2.0
 ARG SAGEATTN_CUDA_ARCH="8.6;8.9;12.0"
 RUN if [ "${INSTALL_SAGEATTN2}" = "1" ]; then \
@@ -75,8 +82,8 @@ RUN if [ "${INSTALL_SAGEATTN2}" = "1" ]; then \
         TORCH_CUDA_ARCH_LIST="${SAGEATTN_CUDA_ARCH}" \
         CXXFLAGS="-std=c++20 -O3 -I${CCCL_INC}" \
         CFLAGS="-std=c++20 -O3 -I${CCCL_INC}" \
-        NVCC_APPEND_FLAGS="--threads 4 -include cassert -I${CCCL_INC}" \
-        MAX_JOBS=4 \
+        NVCC_APPEND_FLAGS="--threads 2 -include cassert -I${CCCL_INC}" \
+        MAX_JOBS="${SAGEATTN_BUILD_JOBS}" \
         pip3 install --no-build-isolation --no-cache-dir . && \
         cd /workspace/ComfyUI && \
         rm -rf /tmp/SageAttention && \
@@ -84,7 +91,7 @@ RUN if [ "${INSTALL_SAGEATTN2}" = "1" ]; then \
         pip3 uninstall -y nvidia-cuda-nvcc nvidia-cuda-cccl nvidia-cuda-crt nvidia-nvvm; \
     fi
 
-ENV LD_LIBRARY_PATH=/usr/local/lib/python3.12/site-packages/nvidia/cu13/lib:/usr/local/lib/python3.12/site-packages/nvidia/cudnn/lib:${LD_LIBRARY_PATH}
+ENV LD_LIBRARY_PATH=/usr/local/lib/python3.12/site-packages/nvidia/cu13/lib:/usr/local/lib/python3.12/site-packages/nvidia/cudnn/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}
 
 EXPOSE 8188 8190
 

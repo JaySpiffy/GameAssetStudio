@@ -1,4 +1,4 @@
-# GameAssetStudio Reference: Profiles, Enums & Parameters
+# Spiffy Asset Studio Reference: Profiles, Enums & Parameters
 
 ## 1. Style Bible Enums (`update_project_style_guide`)
 

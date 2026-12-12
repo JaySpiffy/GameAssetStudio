@@ -105,30 +105,202 @@ _DIR_DESCRIPTIONS: dict[str, str] = {
 }
 
 
-_FLYING_KEYWORDS = ("wing", "wings", "winged", "flying", "avian", "owl", "bird", "hawk", "bat", "griffin", "hover")
-_QUADRUPED_KEYWORDS = ("quadruped", "four-legged", "four hooves", "hooves", "boar", "wolf", "hound", "horse", "deer", "bear", "feline", "canine")
+# Creature (quadruped / flying) turnaround wording. The humanoid table above mentions armor, capes and garments,
+# which image-edit models paint onto animals' backs; these use anatomy-only wording and spell out head direction.
+_CREATURE_DIR_DESCRIPTIONS: dict[str, str] = {
+    "s": "orthographic 2D game sprite camera at 0 degrees straight front-on view, animal facing directly toward viewer (south), head and chest centered toward camera, front legs side by side, body symmetrical",
+    "se": "orthographic 2D game sprite camera at 45 degrees front-right three-quarter view, rotate the whole animal halfway from facing the viewer toward screen right (south-east), chest and right flank both visible, head held high with muzzle level, gaze straight ahead, preserve the original standing pose and tail carriage",
+    "e": "orthographic 2D game sprite camera at 90 degrees strict side profile, animal facing right (east), head and muzzle pointing right, tail toward the left edge, near legs ahead of far legs",
+    "ne": "orthographic 2D game sprite camera at 135 degrees rear three-quarter view, animal walking away toward the upper-right (north-east), head pointing toward the upper-right corner, showing hindquarters, tail, back and right flank",
+    "n": "orthographic 2D game sprite camera at 180 degrees strict full rear view, animal facing directly away from viewer (north), showing hindquarters, tail, back and the back of the head, natural bare body exactly as image1",
+    "nw": "orthographic 2D game sprite camera at 135 degrees rear three-quarter view, animal walking away toward the upper-left (north-west), head pointing toward the upper-left corner, showing hindquarters, tail, back and left flank",
+    "w": "orthographic 2D game sprite camera at 90 degrees strict side profile, animal facing left (west), head and muzzle pointing left, tail toward the right edge",
+    "sw": "orthographic 2D game sprite camera at 45 degrees front-left three-quarter view, rotate the whole animal halfway from facing the viewer toward screen left (south-west), chest and left flank both visible, head held high with muzzle level, gaze straight ahead, preserve the original standing pose and tail carriage",
+}
+
+_FLYING_KEYWORDS = ("wing", "wings", "winged", "flying", "avian", "owl", "bird", "hawk", "eagle", "crow", "raven", "bat", "griffin", "gryphon", "phoenix", "hover")
+# Four-legged animals and beasts. Matched as whole words (with optional plural s/es).
+_QUADRUPED_KEYWORDS = (
+    "quadruped", "four-legged", "four legged", "4-legged", "four legs", "on all fours", "hooves", "hoof", "paws",
+    "feline", "canine", "lion", "lioness", "tiger", "leopard", "panther", "jaguar", "cheetah", "cougar", "puma", "lynx",
+    "bobcat", "cat", "kitten", "wolf", "wolves", "fox", "dog", "puppy", "hound", "jackal", "coyote", "hyena",
+    "bear", "boar", "pig", "hog", "horse", "pony", "stallion", "mare", "unicorn", "deer", "stag", "doe", "elk", "moose",
+    "reindeer", "goat", "ram", "sheep", "cow", "bull", "ox", "bison", "buffalo", "yak", "camel", "llama", "alpaca",
+    "elephant", "mammoth", "rhino", "rhinoceros", "hippo", "giraffe", "zebra", "rabbit", "bunny", "hare", "rat", "mouse",
+    "squirrel", "raccoon", "badger", "otter", "ferret", "lizard", "gecko", "iguana", "crocodile", "alligator",
+    "tortoise", "turtle", "dinosaur", "triceratops", "drake", "dragon", "basilisk", "manticore", "chimera",
+)
+_EXPLICIT_QUADRUPED_RE = re.compile(r"\b(?:quadruped|four[- ]?legged|4[- ]?legged|four legs|on all fours|feral)\b", re.IGNORECASE)
 
 
-def infer_body_archetype(identity: dict[str, Any] | None) -> str:
-    """Infer 'flying', 'quadruped', or 'humanoid' from character identity metadata."""
-    if not isinstance(identity, dict):
+def _archetype_blob(identity: dict[str, Any] | None, text_hint: str = "") -> str:
+    parts = [str(text_hint or "")]
+    if isinstance(identity, dict):
+        parts += [
+            str(identity.get("species_archetype") or ""),
+            str(identity.get("display_name") or ""),
+            " ".join(str(x) for x in (identity.get("anatomy_traits") or [])),
+        ]
+    return " ".join(p for p in parts if p).lower()
+
+
+def _has_kw(blob: str, words: tuple[str, ...]) -> bool:
+    return any(re.search(rf"\b{re.escape(kw)}(?:s|es)?\b", blob) for kw in words)
+
+
+def infer_body_archetype(identity: dict[str, Any] | None, text_hint: str = "") -> str:
+    """Infer 'flying', 'quadruped', 'creature' (other non-humanoid monster) or 'humanoid'.
+
+    Uses the character identity plus an optional free-text hint (e.g. the kit description). Explicit humanoid
+    words (knight, warrior, elf, ...) win over animal words unless the text also says four-legged / on all fours,
+    so a "wolf warrior" stays humanoid while a "wolf" or "four-legged wolf warrior mount" does not.
+    """
+    blob = _archetype_blob(identity, text_hint)
+    if not blob.strip():
         return "humanoid"
-    parts = [
-        str(identity.get("species_archetype") or ""),
-        str(identity.get("display_name") or ""),
-        " ".join(str(x) for x in (identity.get("anatomy_traits") or [])),
-    ]
-    blob = " ".join(parts).lower()
-    if any(re.search(rf"\b{re.escape(kw)}\b", blob) for kw in _FLYING_KEYWORDS):
+    explicit_quad = bool(_EXPLICIT_QUADRUPED_RE.search(blob))
+    humanoid_word = bool(character_identity._HUMANOID_OVERRIDE_RE.search(blob))
+    if humanoid_word and not explicit_quad:
+        return "humanoid"
+    if _has_kw(blob, _FLYING_KEYWORDS):
         return "flying"
-    if any(re.search(rf"\b{re.escape(kw)}\b", blob) for kw in _QUADRUPED_KEYWORDS):
+    if explicit_quad or _has_kw(blob, _QUADRUPED_KEYWORDS):
         return "quadruped"
+    if character_identity.is_non_humanoid_identity(identity if isinstance(identity, dict) else None, text_hint):
+        return "creature"
     return "humanoid"
+
+
+# Single-clip motion is more specific than the four directional view templates.
+# Each entry gives a subject, its travel cycle, and how it prepares for impact.
+_MOTION_CUES = {
+    "humanoid": ("character", "alternate left and right steps with heel contact, planted support and opposing arm swing", "bend the knees and shift weight back"),
+    "quadruped": ("four-legged animal", "stagger all four paw or hoof contacts, lift each foot in turn as the shoulders and hips roll", "lower the shoulders and load the hind legs"),
+    "multi_legged": ("many-legged creature", "alternate groups of legs in a travelling ripple, lift and replant each tip while the others support the body", "spread the legs and draw the segmented body back"),
+    "serpentine": ("serpentine creature", "slither with a continuous S-shaped wave travelling from head through the entire body to the tip", "coil the body tightly and draw the head back"),
+    "amorphous": ("soft-bodied creature", "squash wide, spring up, stretch forward and settle onto the broad base", "compress into a low wide mound"),
+    "flying": ("winged creature", "sweep the wings down together, then lift and fold them on the upstroke for a full wingbeat", "raise the wings and draw back"),
+    "floating": ("hovering subject", "glide with a smooth rise and fall and a subtle banking motion", "drift back and tilt forward"),
+    "swimming": ("swimming creature", "swim with a travelling wave along the body and a strong side-to-side tail beat", "curve the body and gather momentum"),
+    "creature": ("subject", "move in a rhythmic cycle using only the visible anatomy, alternating extension and contraction", "draw the body back under tension"),
+}
+MOTION_BODY_TYPES = ("auto", *_MOTION_CUES)
+
+
+_OTHER_CREATURE_WORDS = (
+    'quadruped', 'four-legged', 'four legged', 'bobcat', 'lynx', 'tortoise', 'turtle', 'drake',
+    'dragon', 'serpent', 'snake', 'slime', 'spider', 'wolf', 'fox', 'hound', 'cat', 'dog', 'horse',
+    'stag', 'crab', 'beetle', 'on all fours', 'paws', 'hooves', 'feline', 'canine', 'lion',
+    'lioness', 'tiger', 'leopard', 'panther', 'jaguar', 'cheetah', 'cougar', 'puma', 'kitten',
+    'puppy', 'jackal', 'coyote', 'hyena', 'bear', 'boar', 'pig', 'deer', 'elk', 'moose', 'reindeer',
+    'goat', 'sheep', 'cow', 'bull', 'bison', 'buffalo', 'camel', 'llama', 'elephant', 'mammoth',
+    'rhino', 'hippo', 'giraffe', 'zebra', 'pony', 'unicorn', 'rabbit', 'bunny', 'squirrel',
+    'raccoon', 'badger', 'otter', 'lizard', 'crocodile', 'alligator', 'dinosaur', 'raptor', 'wyvern',
+    'basilisk', 'manticore', 'chimera', 'scorpion', 'arachnid', 'insect', 'centipede', 'worm',
+    'octopus', 'squid', 'tentacle', 'jellyfish', 'ooze'
+)
+
+
+def resolve_motion_body(identity, source_hint: str, fallback: str, requested: str = "auto",
+                        *, unknown: str = "creature") -> str:
+    """Classify the selected subject before considering less reliable motion text."""
+    if requested not in MOTION_BODY_TYPES:
+        raise ValueError("bodyType must be one of " + ", ".join(MOTION_BODY_TYPES))
+    if requested != "auto":
+        return requested
+    blob = _archetype_blob(identity, source_hint).strip() or fallback.lower()
+    # Motion intent in the source can be more specific than limb count.
+    # Standing poses with folded wings retain their normal ground gait.
+    if (re.search(r"\b(?:flying|in flight|flapping|wingbeats?|soaring)\b", blob)
+            and not re.search(r"\b(?:grounded|landed|flightless|folded wings|wings folded)\b", blob)
+            and not character_identity._HUMANOID_OVERRIDE_RE.search(blob)):
+        return "flying"
+    if re.search(r"\b(?:multi|many|six|eight|ten|twelve|[6-9]|1[02])[- ]?(?:jointed )?leg(?:s|ged)\b", blob):
+        return "multi_legged"
+    if _EXPLICIT_QUADRUPED_RE.search(blob):
+        return "quadruped"
+    if re.search(r"\bnon[- ]?humanoid\b", blob):
+        blob = re.sub(r"\bnon[- ]?humanoid\b", "creature", blob)
+    if character_identity._HUMANOID_OVERRIDE_RE.search(blob) or re.search(r"\b(?:biped(?:al)?|two[- ]legged|standing upright)\b", blob):
+        return "humanoid"
+    if re.search(r"\b(?:slime|ooze|blob|amorphous|gelatinous)\b", blob):
+        return "amorphous"
+    if re.search(r"\b(?:snake|serpent|serpentine|slither\w*|eel|worm)\b", blob):
+        return "serpentine"
+    if re.search(r"\b(?:swimming|fish|shark|dolphin|whale)\b", blob):
+        return "swimming"
+    if re.search(r"\b(?:spider|scorpion|arachnid|crab|centipede|millipede|beetle|insect)\b", blob):
+        return "multi_legged"
+    if re.search(r"\b(?:float|levitat|hover)(?:e|ing|s)?\b", blob) and not re.search(r"\bwing\w*\b", blob):
+        return "floating"
+    kind = infer_body_archetype(None, blob)
+    # Unknown imports and invented species have no evidence for a human rig.
+    if kind != "humanoid":
+        return kind
+    return "creature" if _has_kw(blob, _OTHER_CREATURE_WORDS) else unknown
+
+
+def motion_action(body_type: str, preset: str) -> str:
+    _, travel, brace = _MOTION_CUES[body_type]
+    actions = {
+        "idle": "stay in place with a subtle rhythmic expansion and relaxation, settle back into the starting pose",
+        "walk_cycle": f"{travel}. Complete one full cycle in place, returning to the starting pose without turning",
+        "run": f"accelerate into a rapid repeating cycle in place, {travel}",
+        "jump": f"{brace}, spring upward in a clear arc, then return to the starting height and settle",
+        "walk_around": f"{travel}. Follow a small circular path, turning naturally inside the frame",
+        "attack": f"{brace}, then lunge in the original facing direction for one sharp strike and recoil to the same pose. Keep the same viewing angle throughout",
+        "hurt": f"flinch sharply backward once, then {brace} to absorb the impact and settle",
+        "death": "lose strength, fold down to the ground once and remain completely still in the final collapsed pose",
+        "turn180": "turn the whole body smoothly in place through a front view to face the opposite direction",
+        "transition_one_way": "move directly into the supplied final pose and hold it without returning",
+    }
+    if preset == "idle" and body_type == "flying":
+        return "hover in place with one smooth downstroke and upstroke, steady head, full wings inside the frame"
+    if preset == "idle" and body_type == "floating":
+        return "drift gently upward, pause, then float down to the original position, keeping the same facing"
+    if preset == "idle" and body_type == "swimming":
+        return "hold position with a gentle travelling wave through the body, returning to the starting curve"
+    if preset == "attack" and body_type == "serpentine":
+        return "draw the head back, uncoil rapidly into a long forward strike, then recoil to the original pose, keeping body thickness and facing constant"
+    if preset == "death" and body_type == "amorphous":
+        return "deflate steadily downwards, spreading into a very thin flat puddle. Stay collapsed and motionless on the ground"
+    if preset.endswith("_to_idle"):
+        return f"slow smoothly from the {preset[:-8]} action and settle back into the original resting pose"
+    return actions.get(preset, actions["idle"])
+
+
+def default_motion_prompt(body_type: str, preset: str) -> str:
+    cue = motion_action(body_type, preset)
+    return (f"One {_MOTION_CUES[body_type][0]} alone. {cue[0].upper() + cue[1:]}. "
+            "Keep the full silhouette in frame, identical anatomy, colours and markings throughout. "
+            "Locked static camera, uniform solid #1B1E24 matte background.")
+
+
+# Generic monster wording (spiders, slimes, serpents, insects, tentacled things): no tail/hindquarter/garment nouns.
+_MONSTER_DIR_DESCRIPTIONS: dict[str, str] = {
+    "s": "orthographic 2D game sprite camera at 0 degrees straight front-on view, creature facing directly toward viewer (south), its head or front end centered toward camera, body symmetrical",
+    "se": "orthographic 2D game sprite camera at 45 degrees front-right three-quarter view, creature facing diagonally down-right (south-east), its head or front end pointing toward the lower-right",
+    "e": "orthographic 2D game sprite camera at 90 degrees strict side profile, creature facing right (east), its head or front end pointing right",
+    "ne": "orthographic 2D game sprite camera at 135 degrees rear three-quarter view, creature moving away toward the upper-right (north-east), its head or front end pointing toward the upper-right corner, showing its back and right side",
+    "n": "orthographic 2D game sprite camera at 180 degrees strict full rear view, creature facing directly away from viewer (north), showing its back, natural body exactly as image1",
+    "nw": "orthographic 2D game sprite camera at 135 degrees rear three-quarter view, creature moving away toward the upper-left (north-west), its head or front end pointing toward the upper-left corner, showing its back and left side",
+    "w": "orthographic 2D game sprite camera at 90 degrees strict side profile, creature facing left (west), its head or front end pointing left",
+    "sw": "orthographic 2D game sprite camera at 45 degrees front-left three-quarter view, creature facing diagonally down-left (south-west), its head or front end pointing toward the lower-left",
+}
+
+
+def direction_table_for(archetype: str) -> dict[str, str]:
+    if archetype in ("quadruped", "flying"):
+        return _CREATURE_DIR_DESCRIPTIONS
+    if archetype == "creature":
+        return _MONSTER_DIR_DESCRIPTIONS
+    return _DIR_DESCRIPTIONS
 
 
 def build_directional_turnaround_prompts(
     identity: dict[str, Any] | None,
     directions: list[str] | tuple[str, ...],
+    text_hint: str = "",
 ) -> tuple[dict[str, str], str]:
     """Build genre-agnostic turnaround prompts locking identity across requested compass directions."""
     if identity:
@@ -138,9 +310,11 @@ def build_directional_turnaround_prompts(
         neg_text = character_identity.DEFAULT_MATTE_NEGATIVES
 
     asym_gear = character_identity.detect_asymmetric_equipment(identity)
+    archetype = infer_body_archetype(identity, text_hint)
+    table = direction_table_for(archetype)
     prompts: dict[str, str] = {}
     for d in directions:
-        desc = _DIR_DESCRIPTIONS.get(d)
+        desc = table.get(d)
         if not desc:
             continue
         hand_lock = (
@@ -168,15 +342,11 @@ def compute_unique_directions(
     dir_set = set(directions)
     mirror_map: dict[str, str] = {}
     if auto_mirror:
-        for d in directions:
-            src = MIRROR_SOURCE.get(d)
-            if src and src in dir_set:
-                mirror_map[d] = src
-            elif d in MIRROR_SOURCE.values():
-                # Support reverse mirror if hero faces left ("w", etc.)
-                inv = next((k for k, v in MIRROR_SOURCE.items() if v == d), None)
-                if inv and inv == hf and inv in dir_set:
-                    mirror_map[d] = inv
+        for left, right in MIRROR_SOURCE.items():
+            if left in dir_set and right in dir_set:
+                # One source per pair: a left-facing reference must never create a cycle.
+                source, target = (left, right) if hf == left else (right, left)
+                mirror_map[target] = source
 
     # Never mirror hero_facing onto itself; prefer keeping hero_facing as source if present
     to_generate: list[str] = []
@@ -348,12 +518,15 @@ def normalize_direction_sprite(
     c_arr = arr[y0:y1, x0:x1]
 
     core_h = crop.height
+    core_cx = crop.width * 0.5
     foot_in_crop = crop.height - 1
     fg = c_arr[:, :, 3] > 20
     if fg.any():
         col_h = fg.sum(axis=0)
         core_cols = col_h >= max(1.0, float(col_h.max()) * 0.35)
         if int(core_cols.sum()) >= 2:
+            core_xs = np.where(core_cols)[0]
+            core_cx = (float(core_xs.min()) + float(core_xs.max()) + 1.0) * 0.5
             c_ys = np.where(fg[:, core_cols])[0]
             if c_ys.size > 0:
                 if normalize_core_scale or target_core_height_px is not None:
@@ -394,7 +567,10 @@ def normalize_direction_sprite(
         resized = Image.fromarray(np.dstack([rs_rgb, rs_a]), mode="RGBA")
 
     canvas = Image.new("RGBA", (target_size, target_size), (0, 0, 0, 0))
-    ox = (target_size - nw) // 2
+    # Anchor the dense body. Keep one transparent pixel at either edge when
+    # there is room, without shrinking the character or cutting off long tails.
+    x_pad = int(nw <= target_size - 2)
+    ox = max(x_pad, min(target_size - nw - x_pad, int(round(target_size * 0.5 - core_cx * scale))))
     bottom_margin = int(round(target_size * bottom_margin_ratio))
     foot_px = int(round((foot_in_crop + 1) * scale))
     oy = max(0, min(target_size - nh, target_size - bottom_margin - foot_px))
@@ -631,6 +807,8 @@ def synthesize_procedural_directional_clip(
     )
     anim_meta = {
         "formatVersion": 1,
+        "motionSource": "procedural_whole_sprite",
+        "articulationVerified": False,
         "name": clip_name,
         "spriteSheet": sheet_name,
         "previewGif": gif_name,
@@ -647,6 +825,7 @@ def synthesize_procedural_directional_clip(
     _write_json_atomic(anim_dir / json_name, anim_meta)
     return {
         "clip_name": clip_name,
+        "motion_source": "procedural_whole_sprite",
         "action": action,
         "direction": direction,
         "sheet_file": f"assets/animations/{sheet_name}",
@@ -724,13 +903,19 @@ def run_directional_character_qa(kit_dir: Path, kit: dict[str, Any]) -> dict[str
     """Evaluate scale spread, RGB drift, angle collapse, edge clipping, and action motion across directions."""
     flags: list[str] = []
     score = 100
+    procedural_clips: list[str] = []
+    shared_qa_flags: set[str] = set()
+    if kit.get("asymmetric_equipment_detected") and kit.get("auto_mirror"):
+        flags.append("asymmetric_equipment_mirrored")
+        score -= 25
     heights: list[int] = []
     mean_rgbs: list[np.ndarray] = []
     dir_metrics: dict[str, Any] = {}
     dir_records_by_id: dict[str, dict[str, Any]] = {}
     dir_paths_by_id: dict[str, Path] = {}
     clipped_dirs = 0
-    body_archetype = infer_body_archetype(kit.get("identity"))
+    # Same hint as generation, so a creature kit without a saved identity is not graded as humanoid.
+    body_archetype = infer_body_archetype(kit.get("identity"), str(kit.get("description") or ""))
 
     for d_rec in kit.get("directions", []):
         did = str(d_rec.get("direction"))
@@ -869,6 +1054,22 @@ def run_directional_character_qa(kit_dir: Path, kit: dict[str, Any]) -> dict[str
             score -= 10
             continue
         aj = json.loads(jp.read_text(encoding="utf-8"))
+        aj = {**aj, "action": action or aj.get("action", ""), "name": cname or aj.get("name", "")}
+        if clip.get("body_type"):
+            aj["bodyType"] = clip["body_type"]
+        if clip.get("motion_contract"):
+            aj["motionContract"] = clip["motion_contract"]
+        # Apply the same checks to generated, mirrored and procedural clips.
+        from studio_runtime import asset_qa as _aq
+        aqa = _aq.analyze_animation_qa(sp, aj)
+        shared_qa_flags.update(aqa.get("qa_flags") or [])
+        csrc = str(clip.get("source_kind") or "")
+        motion_source = clip.get("motion_source") or aj.get("motionSource")
+        is_proc_clip = (motion_source == "procedural_whole_sprite" or csrc == "fast_procedural"
+                        or str(kit.get("anim_mode") or "").lower() == "fast_procedural")
+        if is_proc_clip:
+            procedural_clips.append(cname)
+        clip_metrics[cname] = {"animation_qa": aqa, "motion_source": motion_source or csrc or "unknown"}
         fr_list = aj.get("frames") or []
         if len(fr_list) < 2:
             clips_checked += 1
@@ -911,34 +1112,21 @@ def run_directional_character_qa(kit_dir: Path, kit: dict[str, Any]) -> dict[str
             lower_body_delta = round(sum(lower_deltas) / max(1, len(lower_deltas)), 2) if lower_deltas else 0.0
             baseline_jitter_px = (max(y_maxs) - min(y_maxs)) if len(y_maxs) >= 2 else 0
 
-            clip_metrics[cname] = {
+            clip_metrics[cname].update({
                 "mean_alpha_delta": mean_alpha_delta,
                 "mean_fg_rgb_delta": mean_fg_rgb_delta,
                 "silhouette_change": sil_change,
                 "lower_body_delta": lower_body_delta,
                 "baseline_jitter_px": baseline_jitter_px,
-            }
-
-            csrc = str(clip.get("source_kind") or "")
-            is_proc_clip = csrc == "fast_procedural" or str(kit.get("anim_mode") or "").lower() == "fast_procedural"
-            if not is_proc_clip:
-                try:
-                    from studio_runtime import asset_qa as _aq  # noqa: PLC0415
-                except ImportError:
-                    import asset_qa as _aq  # type: ignore[no-redef]
-                aqa = _aq.analyze_animation_qa(sp, aj)
-                clip_metrics[cname]["animation_qa"] = aqa
-                for crit_flag in ("reversed_duplicate_recovery", "overexposure_flash"):
-                    if crit_flag in (aqa.get("qa_flags") or []):
-                        if crit_flag not in flags:
-                            flags.append(crit_flag)
-                            score -= 20
+            })
 
             if alpha_deltas and mean_alpha_delta < 0.4:
                 frozen_clips.append(cname)
             elif action in ("walk", "run", "attack", "hurt", "jump") and mean_fg_rgb_delta < 8.0 and sil_change < 0.04:
                 weak_motion_clips.append(cname)
-            if body_archetype != "flying" and action in ("idle", "walk", "run") and baseline_jitter_px > jitter_limit:
+            from studio_runtime.animation_motion_review import NON_STRIDING
+            if (clip.get("body_type", body_archetype) not in NON_STRIDING
+                    and action in ("idle", "walk", "run") and baseline_jitter_px > jitter_limit):
                 baseline_jitter_clips.append(cname)
         clips_checked += 1
 
@@ -951,6 +1139,18 @@ def run_directional_character_qa(kit_dir: Path, kit: dict[str, Any]) -> dict[str
     if baseline_jitter_clips:
         flags.append("excessive_baseline_jitter")
         score -= 10
+
+    if procedural_clips:
+        flags.append("procedural_motion_not_articulated")
+        score -= 25
+    if shared_qa_flags:
+        flags.extend(sorted(shared_qa_flags - set(flags)))
+        score -= 20
+    expected = {f"{a}_{d}" for a in kit.get("actions", []) for d in kit.get("directions_list", [])}
+    missing_clips = sorted(expected - set(clip_metrics))
+    if missing_clips:
+        flags.append("missing_directional_clips")
+        score -= 25
 
     score = max(0, min(100, score))
     grade = "A" if score >= 90 else ("B" if score >= 75 else ("C" if score >= 60 else "D"))
@@ -969,6 +1169,12 @@ def run_directional_character_qa(kit_dir: Path, kit: dict[str, Any]) -> dict[str
         "baseline_jitter_clips": baseline_jitter_clips,
         "angle_separation": angle_separation,
         "clip_metrics": clip_metrics,
+        "procedural_clips": procedural_clips,
+        "missing_clips": missing_clips,
+        "technical_grade": "warn" if flags else "pass",
+        "articulation_verified": False,
+        "identity_and_equipment_review": "human_review_required",
+        "ground_contact_and_transitions": "unverified_without_annotated_contacts_and_playback",
         "flagged_count": len(flags),
         "flags": flags,
         "direction_metrics": dir_metrics,
@@ -1663,3 +1869,93 @@ def clone_directional_kit(
     if new_dirs:
         run_directional_character_qa(dst_dir, cloned_data)
     return save_directional_kit_raw(dir_root, cloned_data)
+
+
+def head_side_offset(img: Image.Image, top_frac: float = 0.30) -> float:
+    """Signed horizontal offset of the top band (head/antlers/ears) from the sprite's bbox centre.
+
+    Positive for a right-hand peak, negative for left, near zero for centred or ambiguous views.
+    """
+    a = np.asarray(img.convert("RGBA"))[..., 3] > 128
+    ys, xs = np.where(a)
+    if xs.size == 0:
+        return 0.0
+    x0, x1, y0, y1 = int(xs.min()), int(xs.max()), int(ys.min()), int(ys.max())
+    top = a[y0 : y0 + int((y1 - y0) * top_frac) + 1, x0 : x1 + 1]
+    _ty, tx = np.where(top)
+    if tx.size == 0:
+        return 0.0
+    # A raised tail can outweigh the ears in a side view and drop below the
+    # band in a rear view. Two separated peaks at opposite ends make the
+    # centroid ambiguous. Do not mirror a generated sprite on that evidence.
+    width = top.shape[1]
+    if (np.count_nonzero(tx < width / 3) >= 0.1 * tx.size
+            and np.count_nonzero(tx >= width * 2 / 3) >= 0.1 * tx.size):
+        columns = np.flatnonzero(top.any(axis=0))
+        if np.any(np.diff(columns) - 1 >= width * 0.15):
+            return 0.0
+    return float((tx.mean() - (x1 - x0) / 2.0) / (x1 - x0 + 1))
+
+
+_SIDE_OF = {"e": 1, "ne": 1, "se": 1, "w": -1, "nw": -1, "sw": -1}
+
+
+def angle_pair_collapsed(sim: dict[str, float]) -> bool:
+    """Two adjacent directional views are near-duplicates (same thresholds as the kit's auto-reroll)."""
+    return float(sim.get("mask_iou", 0.0)) > 0.84 and float(sim.get("rgb_mad", 255.0)) < 24.0
+
+
+def align_to_reference_facing(
+    candidate: Image.Image, reference: Image.Image, archetype: str, *, margin: float = 0.06
+) -> tuple[Image.Image, bool]:
+    """Mirror a regenerated view of the *same* direction if its top band sits on the other side.
+
+    Used when the hero slot is regenerated as a strict side view; never applied to humanoids (handed gear).
+    """
+    if archetype not in ("quadruped", "flying", "creature"):
+        return candidate, False
+    ref_off = head_side_offset(reference)
+    off = head_side_offset(candidate)
+    if abs(ref_off) < margin or abs(off) < margin or (ref_off > 0) == (off > 0):
+        return candidate, False
+    return mirror_sprite_horizontal(candidate), True
+
+
+def correct_creature_facing(
+    images: dict[str, Image.Image],
+    archetype: str,
+    *,
+    reference_dir: str | None,
+    skip: set[str] | None = None,
+    margin: float = 0.06,
+) -> list[str]:
+    """Mirror generated non-humanoid views that face the opposite way from the hero's side.
+
+    Calibrated against the hero view (``reference_dir``) instead of assuming the top of the sprite is the head:
+    for a deer the antlers are highest, but for a spider the raised abdomen is highest and sits *behind* the head.
+    Whatever the top band is, it must sit on the same side as in the hero for same-side views and on the
+    opposite side for opposite-side views. Skipped when the hero is a front/rear view or its top band is centred.
+    Never applied to humanoids (handed gear). Returns the directions that were flipped.
+    """
+    if archetype not in ("quadruped", "flying", "creature"):
+        return []
+    ref_side = _SIDE_OF.get(str(reference_dir or ""), 0)
+    if ref_side == 0 or reference_dir not in images:
+        return []
+    ref_off = head_side_offset(images[reference_dir])
+    if abs(ref_off) < margin:
+        return []
+    ref_sign = 1 if ref_off > 0 else -1
+    flipped: list[str] = []
+    for d, im in list(images.items()):
+        if d == reference_dir or (skip and d in skip):
+            continue
+        side = _SIDE_OF.get(d, 0)
+        if side == 0:
+            continue
+        want = ref_sign * side * ref_side
+        off = head_side_offset(im)
+        if abs(off) >= margin and (1 if off > 0 else -1) != want:
+            images[d] = mirror_sprite_horizontal(im)
+            flipped.append(d)
+    return flipped

@@ -40,21 +40,27 @@ def test_birefnet_create_session_uses_heuristic_cuda_and_falls_back(tmp_path: Pa
         def __init__(self, providers: list) -> None:
             self._providers = [p[0] if isinstance(p, tuple) else p for p in providers]
 
+        def disable_fallback(self): pass
+
         def get_providers(self) -> list[str]:
             return self._providers
 
-    def _fake_session_ok(path_str: str, *, providers: list):
+    def _fake_session_ok(path_str: str, *, providers: list, sess_options):
         assert path_str == str(model_path)
         calls.append(providers)
         return _FakeSess(providers)
 
     real_ort_file = getattr(birefnet_cutout.ort, "__file__", str(tmp_path / "ort.py"))
     fake_ort = types.SimpleNamespace(
-        __file__=real_ort_file,
+        __file__=real_ort_file, SessionOptions=types.SimpleNamespace,
         get_available_providers=lambda: ["CUDAExecutionProvider", "CPUExecutionProvider"],
         InferenceSession=_fake_session_ok,
     )
+    monkeypatch.setattr(birefnet_cutout, "_check_cpu_headroom", lambda: None)
     monkeypatch.setattr(birefnet_cutout, "ort", fake_ort)
+    from studio_runtime import execution_policy as ep
+    monkeypatch.setattr(ep, "board_sample", lambda: ep.MemorySample(16384, 14000, 0, 0))
+    monkeypatch.delenv("STUDIO_CPU_ONLY", raising=False)  # ORT is fully mocked; no GPU access.
 
     sess = birefnet_cutout.create_session(model_path)
     assert sess.get_providers() == ["CUDAExecutionProvider", "CPUExecutionProvider"]
@@ -63,20 +69,20 @@ def test_birefnet_create_session_uses_heuristic_cuda_and_falls_back(tmp_path: Pa
     assert isinstance(first_provider, tuple)
     assert first_provider[0] == "CUDAExecutionProvider"
     assert first_provider[1]["cudnn_conv_algo_search"] == "HEURISTIC"
-    assert first_provider[1]["do_copy_in_default_stream"] is True
-    assert first_provider[1]["arena_extend_strategy"] == "kSameAsRequested"
+    assert first_provider[1]["do_copy_in_default_stream"] == "1"
+    assert first_provider[1]["arena_extend_strategy"] == "kNextPowerOfTwo"
 
     # Verify clean fallback to CPU if CUDA session initialization raises
     fallback_calls: list[list] = []
 
-    def _fake_session_fail_cuda(path_str: str, *, providers: list):
+    def _fake_session_fail_cuda(path_str: str, *, providers: list, sess_options):
         fallback_calls.append(providers)
         if any((p[0] if isinstance(p, tuple) else p) == "CUDAExecutionProvider" for p in providers):
             raise RuntimeError("CUDA init failed in test")
         return _FakeSess(providers)
 
     fake_ort_fallback = types.SimpleNamespace(
-        __file__=real_ort_file,
+        __file__=real_ort_file, SessionOptions=types.SimpleNamespace,
         get_available_providers=lambda: ["CUDAExecutionProvider", "CPUExecutionProvider"],
         InferenceSession=_fake_session_fail_cuda,
     )
@@ -262,6 +268,11 @@ def test_batch_run_image_group_two_phase_edit_and_birefnet_unload(tmp_path: Path
 
     def _fake_http_json(url: str, data: dict | None = None, timeout: int = 30) -> dict:
         nonlocal prompt_seq
+        if url.endswith("/system_stats"):
+            assert data is None
+            # Both the Community and development workers need to unload at 9 GiB free.
+            return {"devices": [{"vram_total": 16 << 30, "vram_free": 9 << 30,
+                                 "torch_vram_total": 6 << 30, "torch_vram_free": 3 << 30}]}
         assert data is not None and "prompt" in data
         graph = data["prompt"]
         classes = {n["class_type"] for n in graph.values()}
@@ -416,7 +427,9 @@ def test_batch_run_animations_unloads_between_wan_phases_and_before_birefnet(tmp
                 return {"outputs": {"110": {"latents": [{"subfolder": p.parent.as_posix(), "filename": f"{p.name}_00001_.latent"}]}}}
         return {"outputs": {"60": {"images": [{"type": "output", "subfolder": "", "filename": f"{pid}_f0.png"}]}}}
 
+    from studio_runtime.pack_spritesheet import normalize_island_cleanup_mode
     fake_ps = types.SimpleNamespace(
+        normalize_island_cleanup_mode=normalize_island_cleanup_mode,
         pack_animation=lambda raw_dir, packed_dir, name, **kw: (
             (packed_dir / f"{name}_sheet.png").write_bytes(b"png"),
             (packed_dir / f"{name}_preview.gif").write_bytes(b"gif"),
@@ -647,15 +660,16 @@ def test_birefnet_predict_alpha_caches_cpu_fallback_session_across_frames(tmp_pa
             cpu_runs += 1
             return [np.ones((1, 1, 16, 16), dtype=np.float32)]
 
-    def _fake_ort_init(path_str: str, *, providers: list[str]):
+    def _fake_ort_init(path_str: str, *, providers: list[str], sess_options):
         cpu_inits.append(list(providers))
         return _CachedCpuSess()
 
     fake_ort = types.SimpleNamespace(
         __file__=getattr(birefnet_cutout.ort, "__file__", str(tmp_path / "ort.py")),
         get_available_providers=lambda: ["CPUExecutionProvider"],
-        InferenceSession=_fake_ort_init,
+        InferenceSession=_fake_ort_init, SessionOptions=types.SimpleNamespace,
     )
+    monkeypatch.setattr(birefnet_cutout, "_check_cpu_headroom", lambda: None)
     monkeypatch.setattr(birefnet_cutout, "ort", fake_ort)
 
     img = Image.new("RGBA", (32, 32), (200, 120, 40, 255))

@@ -27,6 +27,8 @@ if str(STUDIO_ROOT) not in sys.path:
     sys.path.insert(0, str(STUDIO_ROOT))
 
 from studio_runtime import audio_post  # noqa: E402
+from studio_runtime.audio_readiness import inspect_weights, inspect_engine_weights, engine_readiness, resolve_tango_text_encoder
+from studio_runtime.audio_local import enable_offline_loading, local_ace_handler
 
 AUDIO_PORT = int(os.environ.get("AUDIO_PORT", "8192"))
 AUDIO_MODELS_DIR = Path(os.environ.get("AUDIO_MODELS_DIR", "/workspace/models/audio")).resolve()
@@ -38,7 +40,7 @@ AUDIO_ENGINES: dict[str, dict[str, Any]] = {
         "category": "sfx",
         "repo_id": "stabilityai/stable-audio-open-small",
         "license_tier": "commercial_indie",
-        "license_note": "Stability Community License (commercial-free < $1M/yr revenue)",
+        "license_note": "Stability Community License: commercial registration and revenue/other conditions apply; Hugging Face terms acceptance is required for download",
         "gated": True,
         "sample_rate": 44100,
         "max_duration_s": 11.0,
@@ -186,12 +188,7 @@ def _safe_name(raw: str, fallback: str = "audio") -> str:
 
 
 def _dir_has_weights(path: Path) -> bool:
-    if not path.is_dir():
-        return False
-    for pat in ("*.safetensors", "*.bin", "*.pt", "*.pth", "*.ckpt", "model_config.json", "config.json"):
-        if any(path.glob(pat)):
-            return True
-    return False
+    return inspect_weights(path)['present']
 
 
 def _torch_cuda_stats() -> dict[str, Any]:
@@ -239,6 +236,68 @@ class AudioEngineManager:
         self._thread_lock = threading.RLock()
         self.active_model_name: str | None = None
         self.active_model_obj: Any = None
+        self._profile_worker = None
+        self._profile_busy = False
+        self._profile_stats = {}
+
+    def runtime_stats(self) -> dict:
+        worker = self._profile_worker
+        if worker is None:
+            return {**_torch_cuda_stats(), 'gpu_stats_scope':'api_process', 'gpu_stats_status':'current'}
+        unknown = {'cuda_available':None, 'vram_allocated_mb':None, 'vram_reserved_mb':None,
+                   'gpu_stats_scope':'audio_worker', 'worker_pid':worker.process.pid}
+        if self._profile_busy:
+            return {**unknown, 'gpu_stats_status':'busy_unknown'}
+        if not worker.is_alive():
+            return {**unknown, 'gpu_stats_status':'worker_exited'}
+        if not self._profile_stats:
+            return {**unknown, 'gpu_stats_status':'busy_unknown'}
+        return {**unknown, **self._profile_stats, 'gpu_stats_scope':'audio_worker', 'gpu_stats_status':'last_completed_operation'}
+
+    def dispatch_generation_sync(self, category: str, params: dict[str, Any]) -> dict:
+        """Use one dependency environment at a time; preserve native installations."""
+        from studio_audio.profile_worker import AudioProfileWorker, profile_for_engine
+        defaults = {'sfx':'stable_audio_open_small', 'tts':'qwen3_tts_voicedesign', 'music':'ace_step_1_5'}
+        if category not in defaults:
+            raise ValueError(f'Unsupported audio category: {category!r}')
+        engine = str(params.get('engine') or defaults[category]).strip().lower()
+        profile = profile_for_engine(engine)
+        expected = 'vo' if category == 'tts' else category
+        if AUDIO_ENGINES[engine]['category'] != expected:
+            raise ValueError(f'Unsupported {category} engine: {engine!r}')
+        root = os.environ.get('STUDIO_AUDIO_ENV_ROOT', '').strip()
+        with self._thread_lock:
+            if not root or profile is None:
+                if self._profile_worker is not None:
+                    self.unload_sync()
+                return getattr(self, '_generate_'+category+'_sync')(params)
+            try:
+                if (self._profile_worker is None or self._profile_worker.profile != profile
+                        or not self._profile_worker.is_alive()):
+                    self.unload_sync()
+                    python = Path(root)/profile/'bin/python'
+                    if not python.is_file():
+                        raise FileNotFoundError(f'Audio dependency environment {profile!r} is missing. Rebuild studio-audio; no model download was attempted.')
+                    self._profile_worker = AudioProfileWorker(python, self.models_dir, self.allowed_out_roots, profile)
+                self._profile_busy = True
+                result = self._profile_worker.request(category, {**params, 'engine':engine})
+                self.active_model_name = result.pop('_profile_loaded_model', None)
+                self._profile_stats = result.pop('_profile_stats', {})
+                self._profile_busy = False
+                if bool(params.get('auto_unload', True)):
+                    self.unload_sync()
+                    result['unloaded'] = True
+                return result
+            except Exception as exc:
+                self.unload_sync()
+                if isinstance(exc, ValueError) or not bool(params.get('allow_procedural_fallback', False)):
+                    raise
+                fallback = {'sfx':'procedural_synth', 'tts':'procedural_vo', 'music':'procedural_music'}[category]
+                result = getattr(self, '_generate_'+category+'_sync')({**params, 'engine':fallback})
+                result['requested_engine'] = engine
+                for file in result.get('files', []):
+                    file['fallback_reason'] = str(exc)
+                return result
 
     def _confine_out_dir(self, raw_dir: Any) -> Path:
         raw_str = str(raw_dir or "").strip()
@@ -285,22 +344,30 @@ class AudioEngineManager:
         if engine_id in _PROCEDURAL_ENGINES:
             return True
         subdir = str(spec.get("local_subdir") or "").strip()
-        return _dir_has_weights(self.models_dir / subdir) if subdir else False
+        return inspect_engine_weights(engine_id, self.models_dir / subdir)['present'] if subdir else False
 
     def status_snapshot(self) -> dict[str, Any]:
-        stats = _torch_cuda_stats()
+        stats = self.runtime_stats()
+        loaded_model = None if stats.get('gpu_stats_status') == 'worker_exited' else self.active_model_name
         engines_out: dict[str, Any] = {}
+        profile_root = os.environ.get('STUDIO_AUDIO_ENV_ROOT', '').strip()
         for eid, spec in AUDIO_ENGINES.items():
+            dependencies = None
+            if profile_root and eid not in _PROCEDURAL_ENGINES:
+                from studio_audio.profile_worker import profile_dependency_report
+                dependencies = profile_dependency_report(Path(profile_root), eid)
+            readiness = engine_readiness(eid, spec, self.models_dir, dependencies)
             engines_out[eid] = {
                 **spec,
-                "installed": self.engine_installed(eid),
-                "loaded": self.active_model_name == eid,
+                "installed": readiness['weights']['present'],
+                "loaded": loaded_model == eid,
+                "readiness": readiness,
             }
         return {
             "ok": True,
             "service": "studio-audio",
             "port": AUDIO_PORT,
-            "loaded_model": self.active_model_name,
+            "loaded_model": loaded_model,
             "models_dir": str(self.models_dir),
             "hf_token_set": bool(os.environ.get("HF_TOKEN", "").strip()),
             "engines": engines_out,
@@ -310,8 +377,16 @@ class AudioEngineManager:
     def unload_sync(self) -> dict[str, Any]:
         with self._thread_lock:
             prev = self.active_model_name
+            if self._profile_worker is not None:
+                worker, self._profile_worker = self._profile_worker, None
+                worker.close()
+            self._profile_busy = False
+            self._profile_stats = {}
+            from studio_runtime.execution_policy import gpu_first_enabled, wait_for_release, torch_sample
+            candidate = gpu_first_enabled()
             obj = self.active_model_obj
-            if isinstance(obj, tuple):
+            part = val = None
+            if isinstance(obj, tuple) and not candidate:
                 for part in obj:
                     if callable(getattr(part, "to", None)):
                         try:
@@ -333,7 +408,7 @@ class AudioEngineManager:
                                 setattr(part, attr, None)
                             except Exception:
                                 pass
-            obj = None
+            obj = part = val = None
             self.active_model_obj = None
             self.active_model_name = None
             gc.collect()
@@ -345,9 +420,13 @@ class AudioEngineManager:
                     torch.cuda.empty_cache()
                     torch.cuda.ipc_collect()
             except Exception:
-                pass
+                if candidate:
+                    raise
+            if candidate and os.environ.get('STUDIO_CPU_ONLY') != '1' and torch.cuda.is_available():
+                torch.cuda.synchronize()
+                wait_for_release(lambda: torch_sample(torch, torch.device('cuda:0')))
             stats = _torch_cuda_stats()
-            return {"ok": True, "unloaded": prev, **stats}
+            return {"ok": True, "unloaded": prev, "release_verified": candidate, **stats}
 
     def _load_stable_audio_sync(self) -> Any:
         weight_dir = self.models_dir / AUDIO_ENGINES["stable_audio_open_small"]["local_subdir"]
@@ -356,51 +435,54 @@ class AudioEngineManager:
                 f"Stable Audio Open Small weights not found in {weight_dir}. "
                 "Run: python3 /workspace/scripts/download_audio_models.py --target sfx"
             )
+        cfg_path = weight_dir / "model_config.json"
+        diffusers_format = (weight_dir / "model_index.json").is_file()
+        ckpts = sorted(weight_dir.glob("*.safetensors")) + sorted(weight_dir.glob("*.ckpt"))
+        if not diffusers_format and not (cfg_path.is_file() and ckpts):
+            raise FileNotFoundError("Incomplete local Stable Audio installation: expected model_index.json or model_config.json and a checkpoint. Complete setup explicitly.")
+        enable_offline_loading()
         import torch  # type: ignore  # noqa: PLC0415
 
-        device = "cuda" if torch.cuda.is_available() else "cpu"
-        try:
+        from studio_runtime.execution_policy import audio_device
+        device = audio_device(torch)
+        if diffusers_format:
             from diffusers import StableAudioPipeline  # type: ignore  # noqa: PLC0415
 
             dtype = torch.float16 if device == "cuda" else torch.float32
             pipe = StableAudioPipeline.from_pretrained(str(weight_dir), torch_dtype=dtype, local_files_only=True)
             pipe = pipe.to(device)
             return ("diffusers", pipe, device)
-        except Exception:
-            pass
-
-        from stable_audio_tools import get_pretrained_model  # type: ignore  # noqa: PLC0415
         from stable_audio_tools.models.factory import create_model_from_config  # type: ignore  # noqa: PLC0415
         from stable_audio_tools.models.utils import load_ckpt_state_dict  # type: ignore  # noqa: PLC0415
 
-        cfg_path = weight_dir / "model_config.json"
-        ckpts = list(weight_dir.glob("*.safetensors")) + list(weight_dir.glob("*.ckpt"))
-        if cfg_path.is_file() and ckpts:
-            cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
-            model = create_model_from_config(cfg)
-            model.load_state_dict(load_ckpt_state_dict(str(ckpts[0])), strict=False)
-            model = model.to(device).eval()
-            return ("stable_audio_tools", model, cfg, device)
-        model, cfg = get_pretrained_model(str(weight_dir))
+        cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+        model = create_model_from_config(cfg)
+        model.load_state_dict(load_ckpt_state_dict(str(ckpts[0])), strict=False)
         model = model.to(device).eval()
         return ("stable_audio_tools", model, cfg, device)
 
     def _load_tangoflux_sync(self) -> Any:
+        enable_offline_loading()
         weight_dir = self.models_dir / AUDIO_ENGINES["tangoflux"]["local_subdir"]
         if not _dir_has_weights(weight_dir):
             raise FileNotFoundError(
                 f"TangoFlux weights not found in {weight_dir}. "
                 "Run: python3 /workspace/scripts/download_audio_models.py --engine tangoflux"
             )
+        text_encoder = resolve_tango_text_encoder(weight_dir)
+        if text_encoder is None:
+            raise FileNotFoundError('TangoFlux requires its local T5 text encoder/tokenizer. Complete explicit setup in a separate installation or provide an existing local HF cache; generation never downloads weights and existing model folders are preserved.')
         import torch  # type: ignore  # noqa: PLC0415
         from diffusers import AutoencoderOobleck  # type: ignore  # noqa: PLC0415
         from safetensors.torch import load_file  # type: ignore  # noqa: PLC0415
         from tangoflux.model import TangoFlux  # type: ignore  # noqa: PLC0415
 
-        device = "cuda" if torch.cuda.is_available() else "cpu"
+        from studio_runtime.execution_policy import audio_device
+        device = audio_device(torch)
         vae = AutoencoderOobleck()
         vae.load_state_dict(load_file(str(weight_dir / "vae.safetensors")))
         config = json.loads((weight_dir / "config.json").read_text(encoding="utf-8"))
+        config['text_encoder_name'] = str(text_encoder)
         model = TangoFlux(config)
         model.load_state_dict(load_file(str(weight_dir / "tangoflux.safetensors")), strict=False)
         vae.to(device).eval()
@@ -427,6 +509,7 @@ class AudioEngineManager:
         return ("tangoflux", _LocalTangoFluxWrapper(vae, model), device)
 
     def _load_tts_sync(self, engine: str) -> Any:
+        enable_offline_loading()
         spec = AUDIO_ENGINES[engine]
         weight_dir = self.models_dir / spec["local_subdir"]
         if not _dir_has_weights(weight_dir):
@@ -436,28 +519,37 @@ class AudioEngineManager:
             )
         import torch  # type: ignore  # noqa: PLC0415
 
-        device = "cuda:0" if torch.cuda.is_available() else "cpu"
+        from studio_runtime.execution_policy import audio_device
+        device = audio_device(torch, required_mib=6144)
+        if device == 'cuda':
+            device = 'cuda:0'
         if engine.startswith("qwen3_tts"):
             from qwen_tts import Qwen3TTSModel  # type: ignore  # noqa: PLC0415
 
-            dtype = torch.bfloat16 if torch.cuda.is_available() else torch.float32
-            model = Qwen3TTSModel.from_pretrained(str(weight_dir), device_map=device, dtype=dtype)
+            dtype = torch.bfloat16 if device.startswith('cuda') else torch.float32
+            model = Qwen3TTSModel.from_pretrained(
+                str(weight_dir), device_map=device, dtype=dtype, local_files_only=True)
             return ("qwen3_tts", engine, model)
         if engine == "chatterbox":
             from chatterbox.tts import ChatterboxTTS  # type: ignore  # noqa: PLC0415
 
-            cdev = "cuda" if torch.cuda.is_available() else "cpu"
-            model = ChatterboxTTS.from_local(str(weight_dir), device=cdev) if hasattr(ChatterboxTTS, "from_local") else ChatterboxTTS.from_pretrained(device=cdev)
+            cdev = 'cuda' if device.startswith('cuda') else 'cpu'
+            if not callable(getattr(ChatterboxTTS, "from_local", None)):
+                raise RuntimeError("Installed Chatterbox has no from_local loader. Repair audio dependencies; generation never downloads weights.")
+            model = ChatterboxTTS.from_local(str(weight_dir), device=cdev)
             return ("chatterbox", model)
         if engine == "chatterbox_turbo":
             from chatterbox.tts_turbo import ChatterboxTurboTTS  # type: ignore  # noqa: PLC0415
 
-            cdev = "cuda" if torch.cuda.is_available() else "cpu"
-            model = ChatterboxTurboTTS.from_local(str(weight_dir), device=cdev) if hasattr(ChatterboxTurboTTS, "from_local") else ChatterboxTurboTTS.from_pretrained(device=cdev)
+            cdev = 'cuda' if device.startswith('cuda') else 'cpu'
+            if not callable(getattr(ChatterboxTurboTTS, "from_local", None)):
+                raise RuntimeError("Installed Chatterbox Turbo has no from_local loader. Repair audio dependencies; generation never downloads weights.")
+            model = ChatterboxTurboTTS.from_local(str(weight_dir), device=cdev)
             return ("chatterbox_turbo", model)
         raise ValueError(f"Unsupported TTS engine loader: {engine}")
 
     def _load_music_sync(self) -> Any:
+        enable_offline_loading()
         weight_dir = self.models_dir / AUDIO_ENGINES["ace_step_1_5"]["local_subdir"]
         if not _dir_has_weights(weight_dir):
             raise FileNotFoundError(
@@ -468,9 +560,11 @@ class AudioEngineManager:
         import torch  # type: ignore  # noqa: PLC0415
         from acestep.handler import AceStepHandler  # type: ignore  # noqa: PLC0415
         import acestep.inference as ac_inf  # type: ignore  # noqa: PLC0415
+        import acestep.model_downloader as ac_checks
 
-        device = "cuda" if torch.cuda.is_available() else "cpu"
-        dit_handler = AceStepHandler()
+        from studio_runtime.execution_policy import audio_device
+        device = audio_device(torch)
+        dit_handler = local_ace_handler(AceStepHandler, ac_checks)
         status_msg, ok = dit_handler.initialize_service(
             project_root="/opt/ACE-Step-1.5",
             config_path="acestep-v15-turbo",
@@ -600,6 +694,7 @@ class AudioEngineManager:
                                 "fallback_reason": str(gpu_exc),
                             })
             finally:
+                backend = pipe = model = tf_model = out = output = arr_t = wav_np = None
                 if auto_unload:
                     self.unload_sync()
 
@@ -745,6 +840,7 @@ class AudioEngineManager:
                                 "fallback_reason": str(gpu_exc),
                             })
             finally:
+                backend = model = c_model = ct_model = wavs = wav_t = wav_np = None
                 if auto_unload:
                     self.unload_sync()
 
@@ -887,6 +983,7 @@ class AudioEngineManager:
                                 "fallback_reason": str(gpu_exc),
                             })
             finally:
+                dit_handler = gen_res = None
                 if auto_unload:
                     self.unload_sync()
 
@@ -921,6 +1018,9 @@ def _is_allowed_local_origin(origin_or_referer: str) -> bool:
 
 @web.middleware
 async def _origin_csrf_middleware(req: web.Request, handler: Any) -> web.StreamResponse:
+    from studio_runtime.http_security import request_host_is_allowed
+    if not request_host_is_allowed(req.headers):
+        raise web.HTTPForbidden(text="Untrusted Host. Configure the exact custom hostname in STUDIO_ALLOWED_HOSTS.")
     sec_fetch_site = str(req.headers.get("Sec-Fetch-Site") or "").strip().lower()
     if sec_fetch_site == "cross-site":
         raise web.HTTPForbidden(text="Cross-site request blocked by studio-audio CSRF guard")
@@ -943,7 +1043,7 @@ def build_audio_app(manager: AudioEngineManager | None = None) -> web.Applicatio
 
     @routes.get("/health")
     async def api_health(_req: web.Request) -> web.Response:
-        stats = _torch_cuda_stats()
+        stats = mgr.runtime_stats()
         return web.json_response({"ok": True, "service": "studio-audio", "port": AUDIO_PORT, **stats})
 
     @routes.get("/status")
@@ -957,7 +1057,7 @@ def build_audio_app(manager: AudioEngineManager | None = None) -> web.Applicatio
             res = await asyncio.to_thread(mgr.unload_sync)
         return web.json_response(res)
 
-    async def _dispatch_gen(req: web.Request, fn: Any) -> web.Response:
+    async def _dispatch_gen(req: web.Request, category: str) -> web.Response:
         try:
             body = await req.json()
         except Exception as exc:
@@ -966,7 +1066,7 @@ def build_audio_app(manager: AudioEngineManager | None = None) -> web.Applicatio
             raise web.HTTPBadRequest(text="Request body must be a JSON object")
         try:
             async with mgr.lock:
-                res = await asyncio.shield(asyncio.to_thread(fn, body))
+                res = await asyncio.shield(asyncio.to_thread(mgr.dispatch_generation_sync, category, body))
             return web.json_response(res)
         except ValueError as exc:
             raise web.HTTPBadRequest(text=str(exc)) from exc
@@ -977,18 +1077,22 @@ def build_audio_app(manager: AudioEngineManager | None = None) -> web.Applicatio
 
     @routes.post("/generate/sfx")
     async def api_generate_sfx(req: web.Request) -> web.Response:
-        return await _dispatch_gen(req, mgr._generate_sfx_sync)
+        return await _dispatch_gen(req, 'sfx')
 
     @routes.post("/generate/tts")
     async def api_generate_tts(req: web.Request) -> web.Response:
-        return await _dispatch_gen(req, mgr._generate_tts_sync)
+        return await _dispatch_gen(req, 'tts')
 
     @routes.post("/generate/music")
     async def api_generate_music(req: web.Request) -> web.Response:
-        return await _dispatch_gen(req, mgr._generate_music_sync)
+        return await _dispatch_gen(req, 'music')
 
     app = web.Application(middlewares=[_origin_csrf_middleware])
     app.add_routes(routes)
+    async def close_worker(_app):
+        if mgr._profile_worker is not None:
+            await asyncio.to_thread(mgr.unload_sync)
+    app.on_cleanup.append(close_worker)
     return app
 
 

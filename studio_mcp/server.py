@@ -2,7 +2,9 @@
 """Zero-dependency MCP stdio server for GameAssetStudio."""
 from __future__ import annotations
 
+import argparse
 import base64
+import re
 import http.client
 import json
 import os
@@ -13,13 +15,25 @@ import time
 from typing import Any
 from urllib.parse import quote, urlencode, urlsplit
 
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+from studio_runtime.log_summary import _redact_log_line, readable_log_tail
+
 STUDIO_URL = os.environ.get("GAME_ASSET_STUDIO_URL", "http://127.0.0.1:8190").rstrip("/")
 HTTP_TIMEOUT = float(os.environ.get("GAME_ASSET_STUDIO_TIMEOUT", "300"))
 SERVER_NAME = "game-asset-studio"
-SERVER_VERSION = "1.0.0"
+SERVER_VERSION = "1.3.0"
 SUPPORTED_PROTOCOL_VERSIONS = {"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"}
 _CONN_LOCAL = threading.local()
 _KEEPALIVE_MAX_IDLE_S = 25.0
+
+
+class StudioHTTPError(RuntimeError):
+    """Preserve actionable retry/preflight fields through both MCP profiles."""
+    def __init__(self, status: int, payload: dict):
+        self.payload = {**payload, "http_status": status}
+        super().__init__(f"HTTP {status}: {payload.get('message') or payload.get('error')}")
 
 
 def _get_keepalive_conn(base_url: str) -> tuple[http.client.HTTPConnection, str]:
@@ -79,6 +93,12 @@ def _http_json(path: str, method: str = "GET", body: Any = None) -> Any:
             raw = raw_bytes.decode("utf-8", errors="replace")
             if resp.status >= 400:
                 detail = raw.strip()
+                try:
+                    error_data = json.loads(detail)
+                except ValueError:
+                    error_data = None
+                if isinstance(error_data, dict) and error_data.get("error") in {"gpu_busy", "local_preflight_failed"}:
+                    raise StudioHTTPError(resp.status, error_data)
                 raise RuntimeError(f"HTTP {resp.status} from {method} {path}: {detail or resp.reason}")
             return json.loads(raw) if raw.strip() else {}
         except (http.client.HTTPException, BrokenPipeError, ConnectionResetError, TimeoutError, OSError) as exc:
@@ -147,15 +167,76 @@ STYLE_GUIDE_SCHEMA: dict[str, Any] = {
 }
 
 
+STATUS_OPTIONS = {
+    "include_history": {"type": "boolean", "default": False, "description": "Opt into recent completed/cancelled queue history."},
+    "history_limit": {"type": "integer", "minimum": 0, "maximum": 50, "default": 10},
+    "queue_limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 25,
+                    "description": "Maximum pending queue entries; active and requested jobs are always retained."},
+}
+
+
+def _status_job(item):
+    fields = ("job_id", "project_id", "kind", "status", "running", "stage", "items_total", "items_done",
+              "elapsed_s", "queue_position", "created_at", "started_at", "ended_at", "exit_code", "error",
+              "mtime", "has_summary", "stills_count", "fusions_count", "anims_count", "wall_total_s", "reroll_count")
+    return {key: (_redact_log_line(value)[:1000] if isinstance(value, str) else value)
+            for key in fields if (value := item.get(key)) is not None}
+
+
+def _validate_status_options(args):
+    for key, low, high in (("queue_limit", 1, 100), ("history_limit", 0, 50)):
+        if key in args and (type(args[key]) is not int or not low <= args[key] <= high):
+            raise ValueError(f"{key} must be an integer from {low} to {high}")
+    if "include_history" in args and type(args["include_history"]) is not bool:
+        raise ValueError("include_history must be a boolean")
+
+
+def _status_queue(queue, args, requested_id="", requested_item=None, active_item=None):
+    _validate_status_options(args)
+    limit = args.get("queue_limit", 25)
+    history_limit = max(0, min(50, int(args.get("history_limit", 10)))) if args.get("include_history", False) else 0
+    items = list(queue.get("items") or [])
+    if active_item and active_item.get("running") and not any(i.get("job_id") == active_item.get("job_id") for i in items):
+        items.append({**active_item, "status": "running"})
+    if requested_item and not any(i.get("job_id") == requested_id for i in items):
+        items.append(requested_item)
+    active = [i for i in items if i.get("status") == "running" or (queue.get("active_job_id") and i.get("job_id") == queue["active_job_id"])]
+    pending = [i for i in items if i.get("status") == "queued"]
+    history = [i for i in items if i.get("status") not in ("running", "queued") and i not in active]
+    requested = [i for i in items if requested_id and i.get("job_id") == requested_id]
+    chosen, seen = [], set()
+    for item in active + pending[:limit] + requested + (history[-history_limit:] if history_limit else []):
+        key = item.get("job_id")
+        if key not in seen:
+            seen.add(key); chosen.append(_status_job(item))
+    result = {k: v for k, v in queue.items() if k != "items"}
+    result.update(items=chosen, queued_items_omitted=max(0, int(queue.get("queued_count", len(pending))) - sum(i.get("status") == "queued" for i in chosen)),
+                  history_items_omitted=max(0, int(queue.get('history_count', len(history))) - sum(i.get('job_id') in seen for i in history)))
+    return result
+
+
+_MOTION_BODY = {
+    "type": "string",
+    "enum": ["auto", "humanoid", "quadruped", "multi_legged", "serpentine", "amorphous",
+             "flying", "floating", "swimming", "creature"],
+    "description": "Select a motion style for an import or unusual anatomy. Auto uses the source description.",
+}
+
 TOOLS: list[dict[str, Any]] = [
     {
         "name": "get_studio_status",
         "description": "Check GameAssetStudio telemetry, RTX GPU/VRAM status, ComfyUI readiness, active batch job, FIFO queue state, and exported packs.",
         "inputSchema": {
             "type": "object",
-            "properties": {},
+            "properties": STATUS_OPTIONS,
             "additionalProperties": False,
         },
+    },
+    {
+        "name": "run_readiness_diagnostics",
+        "description": "Run the Setup check doctor readiness report: ComfyUI connection, shared input/output storage, model availability and worker freshness. Temporary probes are cleaned up; no generation.",
+        "inputSchema": {"type":"object", "properties":{}, "additionalProperties":False},
+        "annotations": {"readOnlyHint": False, "destructiveHint": False},
     },
     {
         "name": "list_profiles",
@@ -310,6 +391,7 @@ TOOLS: list[dict[str, Any]] = [
                 "alpha_cutoff": {"type": "integer", "minimum": 0, "maximum": 240, "default": 8},
                 "defringe_strength": {"type": "number", "minimum": 0.0, "maximum": 1.0, "default": 0.15},
                 "strip_floor_shadow": {"type": "boolean", "default": False},
+                "pingpong": {"type": "boolean", "default": False, "description": "Input frames already contain an intentional forward/reverse loop. Preserve order; do not synthesize extra frames."},
                 "preserve_sparse_alpha": {"type": "boolean", "default": False, "description": "Set true for vanish/dissolve/dust clips so sparse flecks are not flagged as stray islands."},
                 "adaptive_gutters": {"type": "boolean", "default": True},
                 "explicit_rects": {"type": "array", "items": {}},
@@ -397,6 +479,7 @@ TOOLS: list[dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {
+                **STATUS_OPTIONS,
                 "job_id": {"type": "string", "description": "Optional job_id to inspect full asset details, summary, and review counts."},
             },
             "additionalProperties": False,
@@ -512,6 +595,7 @@ TOOLS: list[dict[str, Any]] = [
                 "loop_mode": {"type": "string", "enum": ["auto", "pingpong", "forward_loop"], "default": "auto"},
                 "quality_tier": {"type": "string", "enum": ["lightning4", "pixel_high", "high20"], "default": "lightning4", "description": "lightning4 (512px 4-step fast), pixel_high (512px 16-step CFG 3.5 pixel-art tuned, ~2x faster than high20), or high20 (640px 20-step full precision)."},
                 "easy_cache": {"type": "number", "minimum": 0.0, "maximum": 0.5, "description": "Optional Wan 2.2 EasyCache threshold override (0.0 disables)."},
+                "body_type": _MOTION_BODY,
                 "motion_control": {"type": "string", "enum": ["auto", "fun_control", "vace", "none"], "default": "auto", "description": "Pose-guided Wan 2.2 Fun-Control mode (auto engages Two-Phase Fun-Control for bipedal actions and skips non-humanoid quadrupeds)."},
                 "custom_pose_joints": {"type": "object", "description": "Optional single custom COCO-18/13-joint [x, y] dictionary from the interactive pose doll to drive Fun-Control/VACE motion."},
                 "custom_pose_keyframes": {
@@ -588,6 +672,7 @@ TOOLS: list[dict[str, Any]] = [
                             "target_frames": {"type": "integer", "minimum": 4, "maximum": 48},
                             "fps": {"type": "integer", "minimum": 4, "maximum": 30},
                             "loop_mode": {"type": "string", "enum": ["auto", "pingpong", "forward_loop"]},
+                            "body_type": _MOTION_BODY,
                             "motion_control": {"type": "string", "enum": ["auto", "fun_control", "vace", "none"]},
                             "custom_pose_joints": {"type": "object"},
                             "custom_pose_keyframes": {"type": "array", "minItems": 1, "maxItems": 6, "items": {"type": "object"}},
@@ -613,6 +698,7 @@ TOOLS: list[dict[str, Any]] = [
                 "pixel_colors": {"type": "integer", "minimum": 8, "maximum": 256},
                 "loop_mode": {"type": "string", "enum": ["auto", "pingpong", "forward_loop"]},
                 "quality_tier": {"type": "string", "enum": ["lightning4", "pixel_high", "high20"], "default": "pixel_high"},
+                "body_type": _MOTION_BODY,
                 "motion_control": {"type": "string", "enum": ["auto", "fun_control", "vace", "none"], "default": "auto"},
                 "easy_cache": {"type": "number", "minimum": 0.0, "maximum": 0.5},
                 "wan_quant": {"type": "string", "enum": ["auto", "nvfp4", "fp8"], "default": "auto"},
@@ -1337,6 +1423,7 @@ TOOLS: list[dict[str, Any]] = [
                 "name": {"type": "string"},
                 "prompt": {"type": "string"},
                 "engine": {"type": "string", "enum": ["stable_audio_open_small", "tangoflux", "procedural_synth"], "default": "stable_audio_open_small"},
+                "allow_procedural_fallback": {"type": "boolean", "default": False, "description": "Opt in to a reported procedural substitute if the selected neural engine fails."},
                 "duration_s": {"type": "number", "default": 1.8},
                 "variants": {"type": "integer", "default": 3},
                 "dsp_preset": {"type": "string", "enum": ["none", "retro_16bit", "heavy_sub_punch", "reverb_hall", "monster_growl", "spectral_echo", "radio_comms", "arcade_announcer"], "default": "none"},
@@ -1373,6 +1460,7 @@ TOOLS: list[dict[str, Any]] = [
                     },
                 },
                 "engine": {"type": "string", "enum": ["stable_audio_open_small", "tangoflux", "procedural_synth"], "default": "stable_audio_open_small"},
+                "allow_procedural_fallback": {"type": "boolean", "default": False, "description": "Opt in to a reported procedural substitute if the selected neural engine fails."},
                 "variants": {"type": "integer", "default": 3},
                 "project_id": {"type": "string", "default": ""},
                 "generate_gpu": {"type": "boolean", "default": True},
@@ -1495,6 +1583,7 @@ TOOLS: list[dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {
+                "allow_procedural_fallback": {"type": "boolean", "default": False, "description": "Explicitly allow a reported procedural substitute if the requested engine fails."},
                 "name": {"type": "string"},
                 "text": {"type": "string"},
                 "voice_id": {"type": "string", "default": ""},
@@ -1522,6 +1611,7 @@ TOOLS: list[dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {
+                "allow_procedural_fallback": {"type": "boolean", "default": False, "description": "Explicitly allow a reported procedural substitute if the requested engine fails."},
                 "name": {"type": "string"},
                 "lines": {
                     "type": "array",
@@ -1557,6 +1647,7 @@ TOOLS: list[dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {
+                "allow_procedural_fallback": {"type": "boolean", "default": False, "description": "Explicitly allow a reported procedural substitute if the requested engine fails."},
                 "name": {"type": "string"},
                 "prompt": {"type": "string"},
                 "engine": {"type": "string", "enum": ["ace_step_1_5", "procedural_music"], "default": "ace_step_1_5"},
@@ -1849,6 +1940,7 @@ TOOLS: list[dict[str, Any]] = [
             "properties": {
                 "project_id": {"type": "string"},
                 "category": {"type": "string", "default": "still"},
+                "subject_prompt": {"type":"string", "description":"Optional intended subject, for subject-aware negative guards."},
             },
             "required": ["project_id"],
             "additionalProperties": False,
@@ -2208,7 +2300,7 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "generate_directional_character",
-        "description": "Create and optionally GPU-generate a 2/4/8-direction character turnaround (Qwen-Image-Edit) and directional animations (Two-Phase Wan 2.2 or fast_procedural) with automatic mirror symmetry.",
+        "description": "Create a 2/4/8-direction character turnaround and directional clips. gpu_wan requests generated motion; default fast_procedural is whole-sprite preview motion, not articulated animation. Review identity, equipment and contacts before game use.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -2659,21 +2751,122 @@ TOOLS: list[dict[str, Any]] = [
 ]
 
 
+SLIM_CORE_TOOLS = (
+    "get_studio_status", "run_readiness_diagnostics", "list_profiles", "get_profile",
+    "generate_stills", "import_image_asset", "list_jobs", "get_job_status",
+    "wait_for_job", "get_job_contact_sheet", "set_review_status", "reroll_or_promote",
+    "animate_sprite", "generate_directional_character", "export_pack",
+    "validate_export_pack", "run_asset_qa", "manage_queue", "list_projects", "get_project",
+)
+TOOL_CATEGORIES = ("core", "projects", "characters", "world", "ui", "vfx", "audio", "scenes", "refinement")
+DISCOVERY_TOOLS = [
+    {
+        "name": "discover_studio_tools",
+        "description": "Find Studio tools and their full input schemas. With no filters, return category counts. Search by tool name or keywords; optionally filter a category. Then use call_studio_tool for tools not directly listed.",
+        "inputSchema": {"type": "object", "properties": {
+            "query": {"type": "string", "description": "Tool name or keywords; all words must match. Empty lists a category."},
+            "category": {"type": "string", "enum": ["", *TOOL_CATEGORIES]},
+        }, "additionalProperties": False},
+        "annotations": {"readOnlyHint": True},
+    },
+    {
+        "name": "call_studio_tool",
+        "description": "Invoke any registered Studio tool using its discovered input schema. Tools can modify or delete assets. This is not a read-only tool. Native image blocks are preserved. Discovery meta-tools cannot call themselves.",
+        "inputSchema": {"type": "object", "properties": {
+            "tool_name": {"type": "string"},
+            "arguments": {"type": "object", "additionalProperties": True},
+        }, "required": ["tool_name", "arguments"], "additionalProperties": False},
+        "annotations": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": True},
+    },
+]
+
+
+def _tool_category(name: str) -> str:
+    for category, words in (
+        ("projects", ("project", "lora")),
+        ("audio", ("audio", "sfx", "voice", "music", "timeline")),
+        ("characters", ("character", "directional", "modular", "rig")),
+        ("world", ("world", "terrain", "tile")),
+        ("ui", ("ui_kit", "ui_preset", "ui_style", "layout")),
+        ("vfx", ("vfx",)),
+        ("scenes", ("scene",)),
+        ("refinement", ("refin", "workbench", "inpaint", "asset_version", "asset_edit", "material", "upscale")),
+    ):
+        if any(word in name for word in words):
+            return category
+    return "core"
+
+
+def tools_for_profile(profile: str = "full") -> list[dict[str, Any]]:
+    if profile == "full":
+        return TOOLS
+    if profile != "slim":
+        raise ValueError("MCP profile must be full or slim")
+    registry = {t["name"]: t for t in TOOLS}
+    return [registry[name] for name in SLIM_CORE_TOOLS] + DISCOVERY_TOOLS
+
+
+def discover_studio_tools(query: str = "", category: str = "") -> dict[str, Any]:
+    if not isinstance(query, str) or not isinstance(category, str):
+        raise ValueError("query and category must be strings")
+    category = category.strip().lower()
+    if category and category not in TOOL_CATEGORIES:
+        raise ValueError("Unknown category; call discover_studio_tools with no filters for categories")
+    counts = {c: sum(_tool_category(t["name"]) == c for t in TOOLS) for c in TOOL_CATEGORIES}
+    if not query.strip() and not category:
+        return {"categories": counts, "total": len(TOOLS), "instructions": "Provide a query or category to retrieve matching tool schemas."}
+    words = re.findall(r"[a-z0-9]+", query.lower())
+    matches = [t for t in TOOLS if (not category or _tool_category(t["name"]) == category)
+        and all(w in (t["name"] + " " + t["description"]).lower() for w in words)]
+    matches.sort(key=lambda t: (t["name"] != query.strip(), t["name"]))
+    return {"tools": [{**t, "category": _tool_category(t["name"])} for t in matches[:20]],
+        "total_matches": len(matches), "truncated": len(matches) > 20,
+        "instructions": "Call call_studio_tool with tool_name and arguments matching inputSchema. Refine query if truncated."}
+
+
+def _dispatch_profile_tool(name: str, args: dict[str, Any], profile: str) -> Any:
+    if not isinstance(args, dict):
+        raise ValueError("Tool arguments must be a JSON object")
+    exposed = {t["name"] for t in tools_for_profile(profile)}
+    if name not in exposed:
+        raise ValueError("Tool is not exposed in this profile; use discover_studio_tools and call_studio_tool in slim mode")
+    if profile == "slim" and name == "discover_studio_tools":
+        return discover_studio_tools(args.get("query", ""), args.get("category", ""))
+    if profile == "slim" and name == "call_studio_tool":
+        target = args.get("tool_name")
+        arguments = args.get("arguments")
+        if not isinstance(target, str) or target not in {t["name"] for t in TOOLS}:
+            raise ValueError("tool_name must name a registered Studio tool, not a discovery meta-tool")
+        if not isinstance(arguments, dict):
+            raise ValueError("arguments must be a JSON object")
+        # Return the original result through the same MCP serializer as direct calls.
+        return _handle_tool_call(target, arguments)
+    return _handle_tool_call(name, args)
+
+
 def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
+    if "allow_procedural_fallback" in args and type(args["allow_procedural_fallback"]) is not bool:
+        raise ValueError("allow_procedural_fallback must be a boolean")
+    if name == "run_readiness_diagnostics":
+        return _http_json("/api/doctor")
+
     if name == "get_studio_status":
-        st = _http_json("/api/state")
+        st = _http_json("/api/state?queue_view=discovery")
         packs = _http_json("/api/packs").get("packs", [])
         return {
             "studio_url": STUDIO_URL,
             "server_version": st.get("server_version", "unknown"),
+            "release_version": st.get("release_version"),
+            "runtime_build": st.get("runtime_build", {}),
+            "preflight": st.get("preflight", {}),
             "schema_version": st.get("schema_version"),
             "mcp_schema_version": 69,
             "capabilities": st.get("capabilities", {}),
             "telemetry": st.get("telemetry", {}),
             "comfy": st.get("comfy", {}),
             "video_workflows": st.get("video_workflows", {}),
-            "active_job": st.get("job", {}),
-            "queue": st.get("queue", {}),
+            "active_job": _status_job(st.get("job", {})) if st.get("job", {}).get("running") else {},
+            "queue": _status_queue(st.get("queue", {}), args, active_item=st.get("job")),
             "profiles_count": len(st.get("profiles", [])),
             "projects_count": len(st.get("projects", [])),
             "ui_kits_count": len(st.get("ui_kits", [])),
@@ -2684,7 +2877,7 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
             "directional_kits_count": len(st.get("directional_kits", [])),
             "scenes_count": len(st.get("scenes", [])),
             "approval_provenance": st.get("approval_provenance", {}),
-            "recent_jobs": st.get("jobs", [])[:10],
+            "recent_jobs": [_status_job(i) for i in st.get("jobs", [])[:max(0,min(50,int(args.get("history_limit",10))))]] if args.get("include_history") else [],
             "recent_packs": packs[:10],
         }
 
@@ -2694,7 +2887,7 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
 
     if name == "get_profile":
         fname = str(args["filename"]).strip()
-        return _http_json(f"/api/profiles/{quote(fname, safe="")}")
+        return _http_json(f"/api/profiles/{quote(fname, safe='')}")
 
     if name == "generate_stills":
         raw_prompts = args["prompts"]
@@ -2890,6 +3083,7 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
             ("defringe_strength", "defringeStrength"),
             ("strip_floor_shadow", "stripFloorShadow"),
             ("preserve_sparse_alpha", "preserveSparseAlpha"),
+            ("pingpong", "pingpong"),
             ("adaptive_gutters", "adaptiveGutters"),
             ("explicit_rects", "explicitRects"),
             ("source_order", "sourceOrder"),
@@ -2943,7 +3137,7 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
         ):
             if sk in args and args[sk] is not None:
                 payload[dk] = args[sk]
-        res = _http_json(f"/api/jobs/{quote(jid, safe="")}/animation_review", method="POST", body=payload)
+        res = _http_json(f"/api/jobs/{quote(jid, safe='')}/animation_review", method="POST", body=payload)
         b64 = res.pop("contact_png_b64", None) if isinstance(res, dict) else None
         if args.get("include_image", True) and isinstance(b64, str) and b64:
             res["_mcp_image_b64"] = b64
@@ -2981,7 +3175,7 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
         ):
             if sk in args and args[sk] is not None:
                 payload[dk] = args[sk]
-        res = _http_json(f"/api/jobs/{quote(jid, safe="")}/upscale_animation_frames", method="POST", body=payload)
+        res = _http_json(f"/api/jobs/{quote(jid, safe='')}/upscale_animation_frames", method="POST", body=payload)
         if res.get("sheet_file"):
             res["local_sheet_path"] = f"output/studio_jobs/{jid}/{res['sheet_file']}"
         for url_k, full_k in (
@@ -3001,7 +3195,7 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
 
     if name == "get_job_status":
         job_id = str(args.get("job_id") or "").strip()
-        js_path = f"/api/job_state?job_id={quote(job_id, safe='')}" if job_id else "/api/job_state"
+        js_path = f"/api/job_state?queue_view=discovery&job_id={quote(job_id, safe='')}" if job_id else "/api/job_state?queue_view=discovery"
         st = _http_json(js_path)
         job_info = st.get("job", {}) or {}
         q_info = st.get("queue", {}) or {}
@@ -3011,22 +3205,22 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
             if q_info.get("queued_count") is not None
             else sum(1 for it in (q_info.get("items") or []) if str(it.get("status") or "").lower() == "queued")
         )
-        active_log_tail = list(job_info.get("log_tail") or [])
+        active_log_tail = readable_log_tail(list(job_info.get("log_tail") or []))
         same_active = bool(job_id and str(job_info.get("job_id") or "") == job_id)
         out: dict[str, Any] = {
-            "active_job": job_info,
-            "queue": q_info,
+            "active_job": _status_job(job_info) if job_info.get("running") or same_active else {},
+            "queue": _status_queue(q_info, args, job_id, queried_item, active_item=job_info),
             "status_summary": f"running={bool(job_info.get('running'))}, stage={job_info.get('stage') or 'idle'}, queued={queued_n}",
-            "log_tail": active_log_tail if (not job_id or same_active) else [],
+            "log_tail": active_log_tail if (same_active or (not job_id and job_info.get("running"))) else [],
             "file_paths": [],
         }
         if job_id:
             if isinstance(queried_item, dict):
                 out["status"] = queried_item.get("status")
-                out["error"] = queried_item.get("error")
+                out["error"] = _redact_log_line(str(queried_item.get("error")))[:1000] if queried_item.get("error") else queried_item.get("error")
             out["queue_position"] = st.get("queue_position")
             out["jobs_ahead"] = st.get("jobs_ahead", 0)
-            ja = _http_json(f"/api/job_assets/{quote(job_id, safe="")}")
+            ja = _http_json(f"/api/job_assets/{quote(job_id, safe='')}")
             assets = []
             file_paths: list[str] = []
             for a in ja.get("assets", []):
@@ -3038,7 +3232,7 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
                     entry["full_preview_url"] = f"{STUDIO_URL}{a['preview_url']}"
                 assets.append(entry)
             out["file_paths"] = file_paths
-            job_log_tail = list(ja.get("log_tail") or [])
+            job_log_tail = readable_log_tail(list(ja.get("log_tail") or []))
             if job_log_tail:
                 out["log_tail"] = job_log_tail
             elif not same_active:
@@ -3065,7 +3259,7 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
             "note": str(args.get("note") or ""),
             "updatedBy": "mcp_agent",
         }
-        res = _http_json(f"/api/jobs/{quote(job_id, safe="")}/review", method="POST", body=payload)
+        res = _http_json(f"/api/jobs/{quote(job_id, safe='')}/review", method="POST", body=payload)
         return {
             "ok": res.get("ok", True),
             "job_id": job_id,
@@ -3144,6 +3338,8 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
             payload["loopMode"] = str(args["loop_mode"]).strip()
         if args.get("quality_tier"):
             payload["qualityTier"] = str(args["quality_tier"]).strip()
+        if args.get("body_type"):
+            payload["bodyType"] = str(args["body_type"]).strip()
         if args.get("motion_control"):
             payload["motionControl"] = str(args["motion_control"]).strip()
         if isinstance(args.get("custom_pose_joints"), dict) and args["custom_pose_joints"]:
@@ -3209,6 +3405,8 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
                 entry["fps"] = int(it["fps"])
             if it.get("loop_mode"):
                 entry["loopMode"] = str(it["loop_mode"]).strip()
+            if it.get("body_type"):
+                entry["bodyType"] = str(it["body_type"]).strip()
             if it.get("motion_control"):
                 entry["motionControl"] = str(it["motion_control"]).strip()
             if isinstance(it.get("custom_pose_joints"), dict) and it["custom_pose_joints"]:
@@ -3251,6 +3449,7 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
         for ak, pk in (
             ("loop_mode", "loopMode"),
             ("quality_tier", "qualityTier"),
+            ("body_type", "bodyType"),
             ("motion_control", "motionControl"),
             ("wan_quant", "wanQuant"),
             ("sage_attention", "sageAttention"),
@@ -3361,7 +3560,7 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
         if bool(args.get("enable_vlm", False)):
             params.append("enable_vlm=1")
         suffix = ("?" + "&".join(params)) if params else ""
-        res = _http_json(f"/api/jobs/{quote(job_id, safe="")}/qa{suffix}")
+        res = _http_json(f"/api/jobs/{quote(job_id, safe='')}/qa{suffix}")
         return {
             "ok": res.get("ok", True),
             "job_id": job_id,
@@ -3392,7 +3591,7 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
 
     if name == "get_character_identity":
         cid = str(args["character_id"]).strip()
-        return _http_json(f"/api/characters/{quote(cid, safe="")}")
+        return _http_json(f"/api/characters/{quote(cid, safe='')}")
 
     if name == "recommend_asset_review":
         job_id = str(args["job_id"]).strip()
@@ -3402,7 +3601,7 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
             "note": str(args.get("note") or ""),
             "updatedBy": "mcp_agent",
         }
-        res = _http_json(f"/api/jobs/{quote(job_id, safe="")}/recommend", method="POST", body=payload)
+        res = _http_json(f"/api/jobs/{quote(job_id, safe='')}/recommend", method="POST", body=payload)
         return {
             "ok": res.get("ok", True),
             "job_id": job_id,
@@ -3469,7 +3668,7 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
             if not jid:
                 raise ValueError("job_id is required for remove_queued")
             qs = f"?{urlencode({'project_id': pid})}" if pid else ""
-            return _http_json(f"/api/queue/{quote(jid, safe="")}{qs}", method="DELETE")
+            return _http_json(f"/api/queue/{quote(jid, safe='')}{qs}", method="DELETE")
         raise ValueError(f"Unknown queue action: {action}")
 
     if name == "create_project":
@@ -3496,7 +3695,7 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
 
     if name == "get_project":
         pid = str(args["project_id"]).strip()
-        return _http_json(f"/api/projects/{quote(pid, safe="")}")
+        return _http_json(f"/api/projects/{quote(pid, safe='')}")
 
     if name == "update_project":
         pid = str(args["project_id"]).strip()
@@ -3517,14 +3716,14 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
         for k_in, k_out in mapping.items():
             if k_in in args and args[k_in] is not None:
                 payload[k_out] = args[k_in]
-        return _http_json(f"/api/projects/{quote(pid, safe="")}", method="PATCH", body=payload)
+        return _http_json(f"/api/projects/{quote(pid, safe='')}", method="PATCH", body=payload)
 
     if name == "link_job_to_project":
         pid = str(args["project_id"]).strip()
         jid = str(args["job_id"]).strip()
         action = str(args.get("action") or "attach").strip().lower()
         return _http_json(
-            f"/api/projects/{quote(pid, safe="")}/jobs",
+            f"/api/projects/{quote(pid, safe='')}/jobs",
             method="POST",
             body={"jobId": jid, "action": action},
         )
@@ -3539,7 +3738,7 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
         if args.get("search"):
             params["search"] = str(args["search"]).strip()
         qs = f"?{urlencode(params)}" if params else ""
-        res = _http_json(f"/api/projects/{quote(pid, safe="")}/assets{qs}")
+        res = _http_json(f"/api/projects/{quote(pid, safe='')}/assets{qs}")
         for a in res.get("assets", []):
             if a.get("file") and a.get("job_id"):
                 a["local_path"] = f"output/studio_jobs/{a['job_id']}/{a['file']}"
@@ -3584,7 +3783,7 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
 
     if name == "get_ui_kit":
         kid = str(args["kit_id"]).strip()
-        res = _http_json(f"/api/ui_kits/{quote(kid, safe="")}")
+        res = _http_json(f"/api/ui_kits/{quote(kid, safe='')}")
         kit = res.get("ui_kit") or {}
         for comp in kit.get("components", []):
             if comp.get("file"):
@@ -3617,7 +3816,7 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
             payload["componentIds"] = [str(x) for x in args["component_ids"]]
         if args.get("prompt_overrides") is not None:
             payload["promptOverrides"] = args["prompt_overrides"]
-        return _http_json(f"/api/ui_kits/{quote(kid, safe="")}/revise", method="POST", body=payload)
+        return _http_json(f"/api/ui_kits/{quote(kid, safe='')}/revise", method="POST", body=payload)
 
     if name == "review_ui_kit_component":
         kid = str(args["kit_id"]).strip()
@@ -3629,7 +3828,7 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
             "updatedBy": "mcp_agent",
         }
         endpoint = "review" if mode == "review" else "recommend"
-        return _http_json(f"/api/ui_kits/{quote(kid, safe="")}/{endpoint}", method="POST", body=payload)
+        return _http_json(f"/api/ui_kits/{quote(kid, safe='')}/{endpoint}", method="POST", body=payload)
 
     if name == "export_ui_kit":
         kid = str(args["kit_id"]).strip()
@@ -3639,7 +3838,7 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
             "godotResRoot": str(args.get("godot_res_root") or ""),
             "packName": str(args.get("pack_name") or ""),
         }
-        res = _http_json(f"/api/ui_kits/{quote(kid, safe="")}/export", method="POST", body=payload)
+        res = _http_json(f"/api/ui_kits/{quote(kid, safe='')}/export", method="POST", body=payload)
         if res.get("download_url"):
             res["download_full_url"] = f"{STUDIO_URL}{res['download_url']}"
         return res
@@ -3663,7 +3862,7 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
 
     if name == "delete_ui_preset":
         pid = str(args["preset_id"]).strip()
-        return _http_json(f"/api/ui_kits/presets/{quote(pid, safe="")}", method="DELETE")
+        return _http_json(f"/api/ui_kits/presets/{quote(pid, safe='')}", method="DELETE")
 
     if name == "suggest_ui_style":
         payload = {
@@ -3680,7 +3879,7 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
             "godotResRoot": str(args.get("godot_res_root") or ""),
             "packName": str(args.get("pack_name") or ""),
         }
-        res = _http_json(f"{base_path}/{quote(kid, safe="")}/export", method="POST", body=payload)
+        res = _http_json(f"{base_path}/{quote(kid, safe='')}/export", method="POST", body=payload)
         if res.get("download_url"):
             res["download_full_url"] = f"{STUDIO_URL}{res['download_url']}"
         return res
@@ -3720,12 +3919,12 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
 
     if name == "list_world_kits":
         pid = str(args.get("project_id") or "").strip()
-        qs = f"?project_id={quote(pid, safe="")}" if pid else ""
+        qs = f"?project_id={quote(pid, safe='')}" if pid else ""
         return _http_json(f"/api/world_kits{qs}")
 
     if name == "get_world_kit":
         kid = str(args["kit_id"]).strip()
-        return _http_json(f"/api/world_kits/{quote(kid, safe="")}")
+        return _http_json(f"/api/world_kits/{quote(kid, safe='')}")
 
     if name == "review_world_kit":
         kid = str(args["kit_id"]).strip()
@@ -3737,7 +3936,7 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
             "note": str(args.get("note") or ""),
             "updatedBy": "mcp_agent",
         }
-        return _http_json(f"/api/world_kits/{quote(kid, safe="")}/{endpoint}", method="POST", body=payload)
+        return _http_json(f"/api/world_kits/{quote(kid, safe='')}/{endpoint}", method="POST", body=payload)
 
     if name == "export_world_kit":
         return _export_kit_call("/api/world_kits")
@@ -3814,12 +4013,12 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
 
     if name == "list_vfx_kits":
         pid = str(args.get("project_id") or "").strip()
-        qs = f"?project_id={quote(pid, safe="")}" if pid else ""
+        qs = f"?project_id={quote(pid, safe='')}" if pid else ""
         return _http_json(f"/api/vfx_kits{qs}")
 
     if name == "get_vfx_kit":
         kid = str(args["kit_id"]).strip()
-        return _http_json(f"/api/vfx_kits/{quote(kid, safe="")}")
+        return _http_json(f"/api/vfx_kits/{quote(kid, safe='')}")
 
     if name == "review_vfx_kit":
         kid = str(args["kit_id"]).strip()
@@ -3830,7 +4029,7 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
             "note": str(args.get("note") or ""),
             "updatedBy": "mcp_agent",
         }
-        return _http_json(f"/api/vfx_kits/{quote(kid, safe="")}/{endpoint}", method="POST", body=payload)
+        return _http_json(f"/api/vfx_kits/{quote(kid, safe='')}/{endpoint}", method="POST", body=payload)
 
     if name == "export_vfx_kit":
         return _export_kit_call("/api/vfx_kits")
@@ -3846,6 +4045,7 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
             "loop": bool(args.get("loop", False)),
             "seed": int(args["seed"]) if args.get("seed") is not None else 4201,
             "generate_gpu": bool(args.get("generate_gpu", True)),
+            "allow_procedural_fallback": bool(args.get("allow_procedural_fallback", False)),
         }
         if args.get("project_id"):
             payload["projectId"] = str(args["project_id"]).strip()
@@ -3858,6 +4058,7 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
             "engine": str(args.get("engine") or "stable_audio_open_small").strip().lower(),
             "variants": int(args["variants"]) if args.get("variants") is not None else 3,
             "generate_gpu": bool(args.get("generate_gpu", True)),
+            "allow_procedural_fallback": bool(args.get("allow_procedural_fallback", False)),
         }
         if args.get("project_id"):
             payload["projectId"] = str(args["project_id"]).strip()
@@ -3938,6 +4139,7 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
             "variants": int(args["variants"]) if args.get("variants") is not None else 3,
             "seed": int(args["seed"]) if args.get("seed") is not None else 4201,
             "generate_gpu": bool(args.get("generate_gpu", True)),
+            "allow_procedural_fallback": bool(args.get("allow_procedural_fallback", False)),
         }
         if has_voice_id:
             payload["voiceId"] = str(args["voice_id"]).strip()
@@ -3982,6 +4184,7 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
             "lines": list(args.get("lines") or []),
             "variants": int(args["variants"]) if args.get("variants") is not None else 2,
             "generate_gpu": bool(args.get("generate_gpu", True)),
+            "allow_procedural_fallback": bool(args.get("allow_procedural_fallback", False)),
         }
         if has_voice_id:
             payload["voiceId"] = str(args["voice_id"]).strip()
@@ -4009,6 +4212,7 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
             "dsp_preset": str(args.get("dsp_preset") or "none").strip().lower(),
             "seed": int(args["seed"]) if args.get("seed") is not None else 4201,
             "generate_gpu": bool(args.get("generate_gpu", True)),
+            "allow_procedural_fallback": bool(args.get("allow_procedural_fallback", False)),
         }
         if args.get("project_id"):
             payload["projectId"] = str(args["project_id"]).strip()
@@ -4074,7 +4278,7 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
 
     if name == "list_scenes":
         pid = str(args.get("project_id") or "").strip()
-        qs = f"?project_id={quote(pid, safe="")}" if pid else ""
+        qs = f"?project_id={quote(pid, safe='')}" if pid else ""
         return _http_json(f"/api/scenes{qs}")
 
     if name == "create_scene":
@@ -4108,7 +4312,7 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
 
     if name == "get_scene":
         sid = str(args["scene_id"]).strip()
-        return _http_json(f"/api/scenes/{quote(sid, safe="")}")
+        return _http_json(f"/api/scenes/{quote(sid, safe='')}")
 
     if name == "update_scene":
         sid = str(args["scene_id"]).strip()
@@ -4139,7 +4343,7 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
             "packName": str(args.get("pack_name") or ""),
             "allowNonCommercial": bool(args.get("allow_non_commercial", False)),
         }
-        res = _http_json(f"/api/scenes/{quote(sid, safe="")}/export", method="POST", body=payload)
+        res = _http_json(f"/api/scenes/{quote(sid, safe='')}/export", method="POST", body=payload)
         if res.get("download_url"):
             res["download_full_url"] = f"{STUDIO_URL}{res['download_url']}"
         return res
@@ -4220,19 +4424,19 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
 
     if name == "list_directional_characters":
         pid = str(args.get("project_id") or "").strip()
-        qs = f"?project_id={quote(pid, safe="")}" if pid else ""
+        qs = f"?project_id={quote(pid, safe='')}" if pid else ""
         return _http_json(f"/api/directional_characters{qs}")
 
     if name == "get_directional_character":
         kid = str(args["kit_id"]).strip()
-        return _http_json(f"/api/directional_characters/{quote(kid, safe="")}")
+        return _http_json(f"/api/directional_characters/{quote(kid, safe='')}")
 
     if name == "review_directional_character":
         kid = str(args["kit_id"]).strip()
         mode = str(args.get("mode") or "recommend").strip().lower()
         ep = "review" if mode == "review" else "recommend"
         return _http_json(
-            f"/api/directional_characters/{quote(kid, safe="")}/{ep}",
+            f"/api/directional_characters/{quote(kid, safe='')}/{ep}",
             method="POST",
             body={"state": str(args["state"]).strip().lower(), "note": str(args.get("note") or "")},
         )
@@ -4258,7 +4462,7 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
             payload["projectId"] = str(args["project_id"]).strip()
         if args.get("color_map"):
             payload["colorMap"] = dict(args["color_map"])
-        return _http_json(f"/api/directional_characters/{quote(src_kid, safe="")}/clone", method="POST", body=payload)
+        return _http_json(f"/api/directional_characters/{quote(src_kid, safe='')}/clone", method="POST", body=payload)
 
     if name == "ai_inpaint_preview":
         payload = {
@@ -4314,7 +4518,7 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
     if name == "get_project_style_guide":
         pid = str(args["project_id"]).strip()
         cat = str(args.get("category") or "still").strip().lower()
-        return _http_json(f"/api/projects/{quote(pid, safe="")}/style_guide?category={quote(cat, safe="")}")
+        return _http_json(f"/api/projects/{quote(pid, safe='')}/style_guide?" + urlencode({"category":cat, **({"subject_prompt":args["subject_prompt"]} if args.get("subject_prompt") else {})}))
 
     if name == "update_project_style_guide":
         pid = str(args["project_id"]).strip()
@@ -4323,7 +4527,7 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
             payload["palette"] = args["palette"]
         if args.get("perspective") is not None:
             payload["perspective"] = args["perspective"]
-        return _http_json(f"/api/projects/{quote(pid, safe="")}/style_guide", method="PUT", body=payload)
+        return _http_json(f"/api/projects/{quote(pid, safe='')}/style_guide", method="PUT", body=payload)
 
     if name == "upload_project_style_reference":
         pid = str(args["project_id"]).strip()
@@ -4333,11 +4537,11 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
             "label": str(args.get("label") or ""),
             "role": str(args.get("role") or "style"),
         }
-        return _http_json(f"/api/projects/{quote(pid, safe="")}/style_references/upload", method="POST", body=payload)
+        return _http_json(f"/api/projects/{quote(pid, safe='')}/style_references/upload", method="POST", body=payload)
 
     if name == "run_project_consistency_qa":
         pid = str(args["project_id"]).strip()
-        return _http_json(f"/api/projects/{quote(pid, safe="")}/consistency_qa")
+        return _http_json(f"/api/projects/{quote(pid, safe='')}/consistency_qa")
 
     if name == "list_available_loras":
         return _http_json("/api/lora/capabilities")
@@ -4353,7 +4557,7 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
             payload["includeUnapproved"] = bool(args["include_unapproved"])
         if args.get("base_model"):
             payload["baseModel"] = str(args["base_model"]).strip()
-        return _http_json(f"/api/projects/{quote(pid, safe="")}/lora_dataset", method="POST", body=payload)
+        return _http_json(f"/api/projects/{quote(pid, safe='')}/lora_dataset", method="POST", body=payload)
 
     if name == "list_animation_rigs":
         return _http_json("/api/animation_rigs")
@@ -4389,7 +4593,7 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
                 part_payload["pngB64"] = str(args["png_b64"])
             if args.get("source_target"):
                 part_payload["sourceTarget"] = args["source_target"]
-            part_res = _http_json(f"/api/modular_characters/{quote(cid, safe="")}/parts", method="POST", body=part_payload)
+            part_res = _http_json(f"/api/modular_characters/{quote(cid, safe='')}/parts", method="POST", body=part_payload)
             if not any(k in args for k in ("loadout", "slot_equip", "slot_tints", "slot_visibility", "save_loadout_as")):
                 return part_res
         patch_payload: dict[str, Any] = {}
@@ -4403,7 +4607,7 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
             patch_payload["slotVisibility"] = args["slot_visibility"]
         if args.get("save_loadout_as") is not None:
             patch_payload["saveLoadoutAs"] = str(args["save_loadout_as"]).strip()
-        return _http_json(f"/api/modular_characters/{quote(cid, safe="")}", method="PATCH", body=patch_payload)
+        return _http_json(f"/api/modular_characters/{quote(cid, safe='')}", method="PATCH", body=patch_payload)
 
     if name == "render_modular_character_animations":
         cid = str(args["char_id"]).strip()
@@ -4420,12 +4624,12 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
         ):
             if src_k in args and args[src_k] is not None:
                 payload[dst_k] = args[src_k]
-        return _http_json(f"/api/modular_characters/{quote(cid, safe="")}/render", method="POST", body=payload)
+        return _http_json(f"/api/modular_characters/{quote(cid, safe='')}/render", method="POST", body=payload)
 
     if name == "export_modular_character":
         cid = str(args["char_id"]).strip()
         return _http_json(
-            f"/api/modular_characters/{quote(cid, safe="")}/export",
+            f"/api/modular_characters/{quote(cid, safe='')}/export",
             method="POST",
             body={
                 "targetEngine": str(args.get("target_engine") or "godot4").strip().lower(),
@@ -4558,7 +4762,7 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
         return _http_json("/api/ui_layouts", method="POST", body=payload)
 
     if name == "get_ui_layout":
-        return _http_json(f"/api/ui_layouts/{quote(str(args['layout_id']).strip(), safe="")}")
+        return _http_json(f"/api/ui_layouts/{quote(str(args['layout_id']).strip(), safe='')}")
 
     if name == "update_ui_layout":
         lid = str(args["layout_id"]).strip()
@@ -4575,16 +4779,16 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
         ):
             if src_k in args and args[src_k] is not None:
                 payload[dst_k] = args[src_k]
-        return _http_json(f"/api/ui_layouts/{quote(lid, safe="")}", method="PATCH", body=payload)
+        return _http_json(f"/api/ui_layouts/{quote(lid, safe='')}", method="PATCH", body=payload)
 
     if name == "delete_ui_layout":
         lid = str(args["layout_id"]).strip()
-        return _http_json(f"/api/ui_layouts/{quote(lid, safe="")}", method="DELETE")
+        return _http_json(f"/api/ui_layouts/{quote(lid, safe='')}", method="DELETE")
 
     if name == "export_ui_layout":
         lid = str(args["layout_id"]).strip()
         return _http_json(
-            f"/api/ui_layouts/{quote(lid, safe="")}/export",
+            f"/api/ui_layouts/{quote(lid, safe='')}/export",
             method="POST",
             body={
                 "targetEngine": str(args.get("target_engine") or "godot4").strip().lower(),
@@ -4655,7 +4859,7 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
     if name == "create_project_snapshot":
         pid = str(args["project_id"]).strip()
         return _http_json(
-            f"/api/projects/{quote(pid, safe="")}/snapshots",
+            f"/api/projects/{quote(pid, safe='')}/snapshots",
             method="POST",
             body={
                 "label": str(args.get("label") or "").strip(),
@@ -4665,13 +4869,13 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
 
     if name == "list_project_snapshots":
         pid = str(args["project_id"]).strip()
-        return _http_json(f"/api/projects/{quote(pid, safe="")}/snapshots")
+        return _http_json(f"/api/projects/{quote(pid, safe='')}/snapshots")
 
     if name == "restore_project_snapshot":
         pid = str(args["project_id"]).strip()
         sid = str(args["snapshot_id"]).strip()
         return _http_json(
-            f"/api/projects/{quote(pid, safe="")}/snapshots/{quote(sid, safe="")}/restore",
+            f"/api/projects/{quote(pid, safe='')}/snapshots/{quote(sid, safe='')}/restore",
             method="POST",
             body={"createPreRestoreBackup": bool(args.get("create_pre_restore_backup", True))},
         )
@@ -4679,7 +4883,7 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
     if name == "delete_project_snapshot":
         pid = str(args["project_id"]).strip()
         sid = str(args["snapshot_id"]).strip()
-        return _http_json(f"/api/projects/{quote(pid, safe="")}/snapshots/{quote(sid, safe="")}", method="DELETE")
+        return _http_json(f"/api/projects/{quote(pid, safe='')}/snapshots/{quote(sid, safe='')}", method="DELETE")
 
     if name == "validate_export_pack":
         return _http_json(
@@ -4770,7 +4974,7 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
                 break
             time.sleep(min(poll_s, max(0.05, timeout_s - (time.monotonic() - t_start))))
 
-        ja = _http_json(f"/api/job_assets/{quote(job_id, safe="")}")
+        ja = _http_json(f"/api/job_assets/{quote(job_id, safe='')}")
         assets_list = []
         file_paths: list[str] = []
         for a in ja.get("assets", []):
@@ -4800,7 +5004,7 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
             "completed": succeeded,
             "timed_out": timed_out,
             "status": terminal_status,
-            "error": err_msg,
+            "error": _redact_log_line(str(err_msg))[:1000] if err_msg else None,
             "waited_s": round(time.monotonic() - t_start, 2),
             "job_id": job_id,
             "project_id": last_st.get("queried_project_id") or (matched_item or {}).get("project_id"),
@@ -4811,7 +5015,8 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
             "job_status": terminal_status,
             "file_paths": file_paths,
             "review_counts": ja.get("review_counts", {}),
-            "log_tail": list(ja.get("log_tail") or (last_job_info.get("log_tail") if active_same else []) or []),
+            "error_summary": readable_log_tail(list(ja.get("error_summary") or []), limit=5),
+            "log_tail": readable_log_tail(list(ja.get("log_tail") or (last_job_info.get("log_tail") if active_same else []) or [])),
             "assets": assets_list,
         }
 
@@ -4823,7 +5028,7 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
         thumb_size = max(96, min(320, int(args.get("thumb_size") if args.get("thumb_size") is not None else 192)))
         include_img = bool(args.get("include_image", True))
         qs = urlencode({"max_items": max_items, "thumb_size": thumb_size})
-        res = _http_json(f"/api/jobs/{quote(job_id, safe="")}/contact_sheet?{qs}")
+        res = _http_json(f"/api/jobs/{quote(job_id, safe='')}/contact_sheet?{qs}")
         b64 = res.pop("png_b64", None) if isinstance(res, dict) else None
         if include_img and isinstance(b64, str) and b64:
             res["_mcp_image_b64"] = b64
@@ -4840,7 +5045,7 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
         if args.get("seed") is not None:
             payload["seed"] = int(args["seed"])
         return _http_json(
-            f"/api/world_kits/{quote(kid, safe="")}/components/{quote(cid, safe="")}/reroll",
+            f"/api/world_kits/{quote(kid, safe='')}/components/{quote(cid, safe='')}/reroll",
             method="POST",
             body=payload,
         )
@@ -4855,7 +5060,7 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
         if args.get("anim_mode"):
             payload["animMode"] = str(args["anim_mode"]).strip().lower()
         return _http_json(
-            f"/api/directional_characters/{quote(kid, safe="")}/regenerate_direction",
+            f"/api/directional_characters/{quote(kid, safe='')}/regenerate_direction",
             method="POST",
             body=payload,
         )
@@ -4881,7 +5086,7 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
             if args.get(ak):
                 payload[pk] = str(args[ak]).strip()
         return _http_json(
-            f"/api/projects/{quote(pid, safe="")}/references",
+            f"/api/projects/{quote(pid, safe='')}/references",
             method="POST",
             body=payload,
         )
@@ -4908,7 +5113,7 @@ def _write_response(obj: dict[str, Any]) -> None:
     sys.stdout.flush()
 
 
-def _handle_request(msg: dict[str, Any]) -> dict[str, Any] | None:
+def _handle_request(msg: dict[str, Any], profile: str = "full") -> dict[str, Any] | None:
     req_id = msg.get("id")
     method = msg.get("method")
     params = msg.get("params") or {}
@@ -4933,6 +5138,7 @@ def _handle_request(msg: dict[str, Any]) -> dict[str, Any] | None:
                         "Use generate_stills to queue sprite batches, get_job_status to monitor progress and inspect results, "
                         "set_review_status to mark approved/rejected assets, reroll_or_promote to refine or upgrade winners to 20-step PBR, "
                         "animate_sprite for Wan 2.2 sprite sheets, and export_pack to bundle ready assets."
+                        + (" Slim profile: discover_studio_tools finds additional schemas; call_studio_tool invokes them and preserves images." if profile == "slim" else "")
                     ),
                 },
             }
@@ -4941,15 +5147,19 @@ def _handle_request(msg: dict[str, Any]) -> dict[str, Any] | None:
             return {"jsonrpc": "2.0", "id": req_id, "result": {}}
 
         if method == "tools/list":
-            return {"jsonrpc": "2.0", "id": req_id, "result": {"tools": TOOLS}}
+            return {"jsonrpc": "2.0", "id": req_id, "result": {"tools": tools_for_profile(profile)}}
 
         if method == "tools/call":
             tool_name = str(params.get("name") or "")
-            tool_args = params.get("arguments") or {}
+            tool_args = params.get("arguments", {})
             try:
-                res = _handle_tool_call(tool_name, tool_args)
+                res = _dispatch_profile_tool(tool_name, tool_args, profile)
                 img_b64 = None
                 img_mime = "image/png"
+                extra_images = []
+                if isinstance(res, dict) and res.get("_mcp_images"):
+                    res = dict(res)
+                    extra_images = res.pop("_mcp_images")
                 if isinstance(res, dict) and res.get("_mcp_image_b64"):
                     res = dict(res)
                     img_b64 = str(res.pop("_mcp_image_b64"))
@@ -4961,6 +5171,8 @@ def _handle_request(msg: dict[str, Any]) -> dict[str, Any] | None:
                 ]
                 if img_b64:
                     content_blocks.append({"type": "image", "data": img_b64, "mimeType": img_mime})
+                for image in extra_images:
+                    content_blocks.append({"type":"image", "data":image["data"], "mimeType":image["mimeType"]})
                 return {
                     "jsonrpc": "2.0",
                     "id": req_id,
@@ -4971,7 +5183,7 @@ def _handle_request(msg: dict[str, Any]) -> dict[str, Any] | None:
                     },
                 }
             except Exception as exc:
-                err_payload = {"error": str(exc)}
+                err_payload = exc.payload if isinstance(exc, StudioHTTPError) else {"error": str(exc)}
                 return {
                     "jsonrpc": "2.0",
                     "id": req_id,
@@ -4995,7 +5207,14 @@ def _handle_request(msg: dict[str, Any]) -> dict[str, Any] | None:
         }
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--profile", choices=("full", "slim"),
+        default=os.environ.get("GAME_ASSET_STUDIO_MCP_PROFILE", "full"),
+        help="Tool advertisement profile (default: GAME_ASSET_STUDIO_MCP_PROFILE or full)")
+    args = parser.parse_args(argv)
+    if args.profile not in {"full", "slim"}:
+        parser.error("GAME_ASSET_STUDIO_MCP_PROFILE must be full or slim")
     if hasattr(sys.stdin, "reconfigure"):
         sys.stdin.reconfigure(encoding="utf-8", errors="replace")
     if hasattr(sys.stdout, "reconfigure"):
@@ -5014,7 +5233,7 @@ def main() -> None:
                 "error": {"code": -32700, "message": f"Parse error: {exc}"},
             })
             continue
-        resp = _handle_request(msg)
+        resp = _handle_request(msg, profile=args.profile)
         if resp is not None:
             _write_response(resp)
 

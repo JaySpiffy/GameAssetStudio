@@ -71,7 +71,7 @@ def test_build_app_body_limit_and_reproducible_configs() -> None:
 
     mcp_readme = (STUDIO_ROOT / "studio_mcp" / "README.md").read_text(encoding="utf-8")
     tool_names = [t["name"] for t in mcp_server.TOOLS]
-    assert len(tool_names) == 126
+    assert len(tool_names) >= 126
     missing = [name for name in tool_names if f"`{name}`" not in mcp_readme]
     assert not missing, f"MCP README missing tools: {missing}"
 

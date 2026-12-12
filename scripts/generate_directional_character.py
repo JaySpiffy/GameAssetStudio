@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+from statistics import median
 import sys
 import time
 from typing import Any
@@ -59,12 +60,20 @@ _ACTION_MOTION_TEMPLATES_BY_ARCHETYPE: dict[str, dict[str, str]] = {
         "jump": "explosive 2D platformer jump cycle {facing}, knee crouch push-off ascending into tucked mid-air leap and sturdy two-foot landing",
     },
     "quadruped": {
-        "idle": "steady grounded breathing stance on all four hooves {facing}, subtle chest heave and slight ear or tail flick",
-        "walk": "strong cuatro-leg trotting gait {facing}, clear alternating front and hind hooves lifting and striding forward across ground with weight shift",
+        "idle": "steady grounded breathing stance on all four legs {facing}, subtle chest heave and slight ear or tail flick",
+        "walk": "strong four-legged walking gait {facing}, clear alternating front and hind feet lifting and striding forward across ground with weight shift",
         "run": "explosive four-legged charging gallop {facing}, bounding front and hind legs kicking dirt cleanly forward",
-        "attack": "fierce low-head tusk/horn charge gore lunge {facing}, coiling hind legs forward into explosive headbutt thrust and recovery",
-        "hurt": "sharp recoil stagger back on four legs {facing}, snapping head upward and bracing hooves then steadying",
+        "attack": "fierce low-head lunge attack {facing}, coiling hind legs into an explosive forward strike with head and jaws or horns thrust forward, then recovery",
+        "hurt": "sharp recoil stagger back on four legs {facing}, snapping head upward and bracing all four feet then steadying",
         "jump": "powerful four-legged leap {facing}, crouching haunches into arching mid-air bound and heavy landing",
+    },
+    "creature": {
+        "idle": "steady breathing creature idle {facing}, subtle body pulse and small shifting of legs or appendages while staying in place",
+        "walk": "rhythmic creature walking locomotion {facing}, legs or body segments moving in a clear repeating pattern as it travels forward",
+        "run": "fast scuttling creature rush {facing}, legs or body segments moving rapidly in a clear repeating pattern as it surges forward",
+        "attack": "aggressive creature lunge strike {facing}, rearing back then snapping forward with jaws, claws or appendages, then recovery",
+        "hurt": "sharp creature recoil {facing}, body jolting backward from impact then steadying",
+        "jump": "springing creature leap {facing}, compressing low then launching into an arcing jump and landing",
     },
     "flying": {
         "idle": "continuous aerodynamic wing-flapping hover cycle {facing}, full upstroke and powerful downstroke wingbeats keeping body buoyant mid-air",
@@ -197,7 +206,7 @@ def run_generation(
     req_anim_mode = str(anim_mode or "auto").strip().lower()
     eff_anim_mode = str(kit.get("anim_mode") or "fast_procedural") if req_anim_mode == "auto" else req_anim_mode
     if eff_anim_mode not in directional_character.ALLOWED_ANIM_MODES:
-        eff_anim_mode = "fast_procedural"
+        raise ValueError(f"Unsupported anim_mode {eff_anim_mode!r}; no procedural fallback is permitted")
     eff_procedural_idle = bool(procedural_idle or kit.get("procedural_idle", False))
     stage_cfg = _resolve_directional_stage_settings(pixel_crisp=is_px, cell_size=csz, tier=tier)
     ref_dim = int(stage_cfg["stage_a_size"])
@@ -229,14 +238,22 @@ def run_generation(
     all_gen_dirs, mirror_map = directional_character.compute_unique_directions(
         directions, auto_mirror=auto_mirror, reuse_hero_for_dir=reuse_hero, hero_facing=hf
     )
+    previous = {rec.get("direction"): rec for rec in kit.get("directions", [])}
     if only_dir_set:
-        # Allow explicitly requested directions (even mirrored ones) to regenerate un-mirrored cleanly
-        for d_req in sorted(only_dir_set):
-            mirror_map.pop(d_req, None)
+        # A manually replaced mirror is now independent. Only refresh an existing
+        # linked mirror when its source was explicitly requested.
+        mirror_map = {
+            dst: src for dst, src in mirror_map.items()
+            if dst not in only_dir_set and src in only_dir_set
+            and previous.get(dst, {}).get("source_kind") == f"mirrored_{src}"
+        }
         gen_dirs = [d for d in directions if d in only_dir_set]
     else:
         gen_dirs = all_gen_dirs
-    dir_prompts, neg_prompt = directional_character.build_directional_turnaround_prompts(identity, gen_dirs)
+    affected_dirs = only_dir_set | set(mirror_map) if only_dir_set else set(directions)
+    dir_prompts, neg_prompt = directional_character.build_directional_turnaround_prompts(
+        identity, gen_dirs, text_hint=str(kit.get("description") or "")
+    )
 
     proj = projects.get_project(PROJECTS_ROOT, str(kit.get("project_id") or "")) if kit.get("project_id") else None
     sg_roots = {
@@ -347,10 +364,10 @@ def run_generation(
         # Normalize & assemble all 2/4/8 directional sprites with locked canonical torso height
         raw_dir_imgs: dict[str, Image.Image] = {}
         for d in directions:
-            if d in mirror_map and (not only_dir_set or d in only_dir_set or mirror_map[d] in only_dir_set):
+            if d in mirror_map:
                 continue
             existing_p = kdir / f"assets/directions/dir_{d}.png"
-            if only_dir_set and d not in only_dir_set and existing_p.is_file():
+            if d not in affected_dirs:
                 with Image.open(existing_p) as ex_im:
                     raw_dir_imgs[d] = ex_im.convert("RGBA")
             elif reuse_hero and d == hf and d not in only_dir_set:
@@ -365,13 +382,39 @@ def run_generation(
                 if src_str and Path(src_str).is_file():
                     with Image.open(src_str) as dim:
                         raw_dir_imgs[d] = dim.convert("RGBA")
+                elif only_dir_set:
+                    raise RuntimeError(f"Missing replacement image for direction {d}")
                 elif existing_p.is_file():
                     with Image.open(existing_p) as ex_im:
                         raw_dir_imgs[d] = ex_im.convert("RGBA")
                 else:
                     raise RuntimeError(f"Missing generated directional image for direction `{d}`")
 
-        dir_imgs, _norm_meta = directional_character.normalize_direction_set(raw_dir_imgs, csz, pixel_crisp=is_px)
+        # Creature views sometimes come back facing the opposite diagonal (head on the wrong side); flip those.
+        _kept = {d for d in raw_dir_imgs if only_dir_set and d not in only_dir_set}
+        _ref_dir = hf if (reuse_hero and hf in raw_dir_imgs) else None
+        _flipped = directional_character.correct_creature_facing(
+            raw_dir_imgs,
+            directional_character.infer_body_archetype(identity, str(kit.get("description") or "")),
+            reference_dir=_ref_dir,
+            skip=_kept,
+        )
+        if _flipped:
+            print(f"[DirChar] Facing auto-corrected (mirrored) for {_flipped}", flush=True)
+        if only_dir_set and _kept:
+            # Match the already published scale. Repacking existing cells changes
+            # their alpha edges, foot position and sometimes even the outline.
+            heights = [directional_character.measure_core_body_box(raw_dir_imgs[d])["core_h"] for d in _kept]
+            valid_heights = [h for h in heights if h > 0]
+            _norm_meta = {"common_core_h": median(valid_heights) if valid_heights else csz * 0.78}
+            dir_imgs = dict(raw_dir_imgs)
+            for d in gen_dirs:
+                dir_imgs[d] = directional_character.normalize_direction_sprite(
+                    raw_dir_imgs[d], csz, pixel_crisp=is_px, target_core_height_px=_norm_meta["common_core_h"],
+                    max_width_ratio=0.94,
+                )
+        else:
+            dir_imgs, _norm_meta = directional_character.normalize_direction_set(raw_dir_imgs, csz, pixel_crisp=is_px)
         for d_mir, d_src in mirror_map.items():
             if d_src in dir_imgs:
                 dir_imgs[d_mir] = directional_character.mirror_sprite_horizontal(dir_imgs[d_src])
@@ -379,9 +422,14 @@ def run_generation(
         # Auto-reroll adjacent non-hero directions if Qwen-Edit collapsed them onto an adjacent/hero angle
         dir_assets_root = kdir / "assets" / "directions"
         dir_assets_root.mkdir(parents=True, exist_ok=True)
+        # Score candidates in the job directory. Do not overwrite the kit before
+        # generation and retries have completed successfully.
+        comparison_root = jdir / "direction_candidates"
+        comparison_root.mkdir(exist_ok=True)
         for d in directions:
-            dir_imgs[d].save(kdir / f"assets/directions/dir_{d}.png", "PNG")
+            dir_imgs[d].save(comparison_root / f"dir_{d}.png", "PNG")
 
+        hero_replaced = False
         if gen_dirs and len(directions) >= 4:
             adj_pairs = list(zip(directions, directions[1:]))
             adj_pairs.append((directions[-1], directions[0]))
@@ -392,12 +440,15 @@ def run_generation(
                 if da not in neighbors_of[db]:
                     neighbors_of[db].append(da)
             reroll_candidates: dict[str, tuple[str, float]] = {}
+            # The reused hero can itself be at the wrong angle (e.g. a three-quarter source used as E), so a
+            # collapsed pair next to the hero also tries a strict regenerated view for the hero slot.
+            hero_alt: dict[str, Any] = {}
             for da, db in adj_pairs:
                 if da in mirror_map or db in mirror_map:
                     continue
                 sim = directional_character.measure_direction_pair_similarity(
-                    kdir / f"assets/directions/dir_{da}.png",
-                    kdir / f"assets/directions/dir_{db}.png",
+                    comparison_root / f"dir_{da}.png",
+                    comparison_root / f"dir_{db}.png",
                 )
                 if sim["mask_iou"] > 0.84 and sim["rgb_mad"] < 24.0:
                     target_d = db if (db in gen_dirs) else (da if da in gen_dirs else "")
@@ -406,8 +457,12 @@ def run_generation(
                         prev_worst = reroll_candidates.get(target_d, ("", 999.0))[1]
                         if sim["rgb_mad"] < prev_worst:
                             reroll_candidates[target_d] = (other_d, sim["rgb_mad"])
+                    if not only_dir_set and reuse_hero and hf in (da, db) and hf not in gen_dirs:
+                        h_other = db if da == hf else da
+                        if sim["rgb_mad"] < float(hero_alt.get("mad", 999.0)):
+                            hero_alt = {"other": h_other, "mad": sim["rgb_mad"]}
 
-            if reroll_candidates:
+            if reroll_candidates or hero_alt:
                 print(f"[DirChar] Stage A Reroll: Detected collapsed angle(s) {sorted(reroll_candidates.keys())}; retrying with strict camera rotation...", flush=True)
                 is_pbr = (tier == "pbr20")
                 reroll_fusions = [
@@ -422,6 +477,25 @@ def run_generation(
                     }
                     for idx, (d, (other_d, _)) in enumerate(sorted(reroll_candidates.items()))
                 ]
+                if hero_alt:
+                    _hero_prompts, _ = directional_character.build_directional_turnaround_prompts(
+                        identity, [hf], text_hint=str(kit.get("description") or "")
+                    )
+                    hero_prompt = _hero_prompts[hf]
+                    if d_dir["active"]:
+                        hero_prompt, _ = style_guide.inject_style_into_prompt(hero_prompt, neg_prompt, d_dir, using_style_refs=False)
+                    reroll_fusions.append({
+                        "name": f"{kit['id']}_dir_{hf}_heroalt",
+                        "out": str(jdir),
+                        "seed": seed + 991,
+                        "ref1": str(ref_matte_path),
+                        "heroRef": str(src_hero_path),
+                        "poseRole": hf,
+                        "prompt": (
+                            f"STRICT CAMERA ROTATION (true {hf.upper()} view, must look unmistakably different from the "
+                            f"{str(hero_alt['other']).upper()} three-quarter view in silhouette and torso orientation): {hero_prompt}"
+                        ),
+                    })
                 manifest_rr_path = jdir / "manifest_reroll.json"
                 summary_rr_path = jdir / "summary_reroll.json"
                 manifest_rr = {
@@ -464,25 +538,27 @@ def run_generation(
                 turnaround_wall_s = round(turnaround_wall_s + (time.perf_counter() - t_rr0), 2)
                 sum_rr = json.loads(summary_rr_path.read_text(encoding="utf-8"))
                 rr_by_name = {str(r.get("name")): r for r in sum_rr.get("fusions", [])}
+                accepted_raw: dict[str, Image.Image] = {}
                 for d, (other_d, orig_mad) in reroll_candidates.items():
                     rrec = rr_by_name.get(f"{kit['id']}_dir_{d}_reroll", {})
                     cand_str = rrec.get("cutout_png") or rrec.get("raw_png")
                     if cand_str and Path(cand_str).is_file():
                         with Image.open(cand_str) as cim:
+                            raw_candidate = cim.convert("RGBA")
                             cand_norm = directional_character.normalize_direction_sprite(
-                                cim, csz, pixel_crisp=is_px, target_core_height_px=_norm_meta["common_core_h"], max_width_ratio=0.94
+                                raw_candidate, csz, pixel_crisp=is_px, target_core_height_px=_norm_meta["common_core_h"], max_width_ratio=0.94
                             )
                         tmp_cand = jdir / f"_reroll_{d}.png"
                         cand_norm.save(tmp_cand, "PNG")
                         new_sim = directional_character.measure_direction_pair_similarity(
-                            tmp_cand, kdir / f"assets/directions/dir_{other_d}.png"
+                            tmp_cand, comparison_root / f"dir_{other_d}.png"
                         )
                         other_collapsed = False
                         for nb in neighbors_of.get(d, []):
                             if nb == other_d or nb in mirror_map:
                                 continue
                             nb_sim = directional_character.measure_direction_pair_similarity(
-                                tmp_cand, kdir / f"assets/directions/dir_{nb}.png"
+                                tmp_cand, comparison_root / f"dir_{nb}.png"
                             )
                             if nb_sim["mask_iou"] > 0.84 and nb_sim["rgb_mad"] < 24.0:
                                 other_collapsed = True
@@ -490,6 +566,21 @@ def run_generation(
                         if new_sim["rgb_mad"] > orig_mad + 2.0 and not other_collapsed:
                             print(f"[DirChar] Reroll accepted for {d.upper()} vs {other_d.upper()}: rgb_mad {orig_mad} -> {new_sim['rgb_mad']}", flush=True)
                             dir_imgs[d] = cand_norm
+                            accepted_raw[d] = raw_candidate
+                if hero_alt:
+                    hero_replaced = _try_replace_hero_view(
+                        hero_alt=hero_alt, hf=hf, rr_by_name=rr_by_name, kit_id=str(kit["id"]), jdir=jdir,
+                        dir_imgs=dir_imgs, neighbors_of=neighbors_of, mirror_map=mirror_map, csz=csz, is_px=is_px,
+                        core_h=_norm_meta["common_core_h"], accepted_raw=accepted_raw,
+                        archetype=directional_character.infer_body_archetype(identity, str(kit.get("description") or "")),
+                    )
+                # A wider replacement can lower the shared scale. Use the originals
+                # to avoid a second resample, then mirror the final, aligned views.
+                # A single-direction edit must not rescale the other clips.
+                if accepted_raw and not only_dir_set:
+                    dir_imgs, _norm_meta = directional_character.normalize_direction_set(
+                        {**raw_dir_imgs, **accepted_raw}, csz, pixel_crisp=is_px
+                    )
                 for d_mir, d_src in mirror_map.items():
                     dir_imgs[d_mir] = directional_character.mirror_sprite_horizontal(dir_imgs[d_src])
 
@@ -498,6 +589,10 @@ def run_generation(
         opx_dir = int(outline_ops_dir.get("outline_px") or 0)
         for d in directions:
             rel = f"assets/directions/dir_{d}.png"
+            if d not in affected_dirs:
+                updated_dirs.append(previous.get(d) or {"direction": d, "file": rel, "width": csz,
+                                                        "height": csz, "status": "ready"})
+                continue
             if opx_dir > 0:
                 import numpy as _np  # noqa: PLC0415
                 arr_d = _np.asarray(dir_imgs[d].convert("RGBA"), dtype=_np.uint8)
@@ -508,11 +603,11 @@ def run_generation(
                     str(outline_ops_dir.get("outline_color") or "#141820"),
                 )
                 dir_imgs[d] = Image.fromarray(arr_d, "RGBA")
-            dir_imgs[d].save(kdir / rel, "PNG")
+            directional_character._save_png_atomic(dir_imgs[d], kdir / rel)
             updated_dirs.append({
                 "direction": d,
                 "file": rel,
-                "source_kind": f"mirrored_{mirror_map[d]}" if d in mirror_map else ("hero" if (reuse_hero and d == hf) else "gpu_edit"),
+                "source_kind": f"mirrored_{mirror_map[d]}" if d in mirror_map else ("gpu_edit_from_hero" if (hero_replaced and d == hf) else ("hero" if (reuse_hero and d == hf and d not in gen_dirs) else "gpu_edit")),
                 "width": csz,
                 "height": csz,
                 "status": "ready",
@@ -520,7 +615,7 @@ def run_generation(
 
         strip = directional_character.build_turnaround_sheet(dir_imgs, directions, csz)
         strip_rel = "assets/turnaround_sheet.png"
-        strip.save(kdir / strip_rel, "PNG")
+        directional_character._save_png_atomic(strip, kdir / strip_rel)
 
         if st_mode == "a":
             if summary_out is not None:
@@ -563,12 +658,6 @@ def run_generation(
     anims_dir.mkdir(parents=True, exist_ok=True)
     anim_wall_s = 0.0
 
-    affected_dirs = (
-        {d for d in directions if (d in only_dir_set or mirror_map.get(d) in only_dir_set)}
-        if only_dir_set
-        else set(directions)
-    )
-
     gpu_acts = [a for a in acts if eff_anim_mode == "gpu_wan" and not (eff_procedural_idle and a == "idle")]
     proc_acts = [a for a in acts if a not in gpu_acts]
 
@@ -576,17 +665,24 @@ def run_generation(
         base_url = os.environ.get("COMFYUI_URL", studio_cli.DEFAULT_URL).rstrip("/")
         studio_cli.free_comfy_memory(base_url, unload_models=True)
 
-        body_archetype = directional_character.infer_body_archetype(identity)
         unique_anim_dirs = [d for d in directions if d not in mirror_map and d in affected_dirs]
         mirror_subset = {d_mir: d_src for d_mir, d_src in mirror_map.items() if d_mir in affected_dirs}
         pos_suffix, neg_suffix = character_identity.build_identity_anim_prompt_suffix(identity)
+        from studio_runtime.animation_motion_review import NON_STRIDING
+        motion_body = directional_character.resolve_motion_body(
+            identity, str(kit.get("description") or ""), str(kit.get("name") or "")
+        )
+        body_archetype = motion_body if motion_body in ("quadruped", "flying", "humanoid") else "creature"
         anim_jobs: list[dict[str, Any]] = []
         jdir_anim = jdir / "anims_wan"
         jdir_anim.mkdir(parents=True, exist_ok=True)
 
         idx_counter = 0
         for act in gpu_acts:
-            motion_tpl = _motion_template(body_archetype, act)
+            if motion_body == "humanoid" or (motion_body == "quadruped" and not act.endswith("_to_idle")):
+                motion_tpl = _motion_template(body_archetype, act)
+            else:
+                motion_tpl = "{facing}, " + directional_character.motion_action(motion_body, "walk_cycle" if act == "walk" else act)
             loop_flag = act in ("idle", "walk", "run")
             pingpong_flag = act == "idle"
             oneshot = act in ("attack", "hurt", "jump") or ("_to_" in act)
@@ -609,6 +705,7 @@ def run_generation(
                     )
                 anim_jobs.append({
                     "name": cname,
+                    "action": act,
                     "start": str(kdir / f"assets/directions/dir_{d}.png"),
                     "out": str(jdir_anim),
                     "seed": seed + 2000 + idx_counter * 41,
@@ -623,8 +720,13 @@ def run_generation(
                     "returnToStart": False,
                     "trimStatic": oneshot,
                     "canonicalScale": True,
+                    "fixedFootY": csz - int(round(csz * 0.08)),
                     "referenceFrame": str(kdir / f"assets/directions/dir_{d}.png"),
                     "closeCyclicLoop": act in ("walk", "run"),
+                    # The shared Wan worker checks the backend and explicit controls.
+                    "anchorWalkLoop": act == "walk" and motion_body == "humanoid",
+                    "motionControl": "auto" if motion_body == "humanoid" else "none",
+                    "bodyType": motion_body,
                     "prompt": prompt_txt,
                     "negative": neg_txt,
                 })
@@ -664,6 +766,7 @@ def run_generation(
                 str(manifest_b_path),
                 "--two-phase-cond",
                 "--two-phase-wan",
+                "--no-async-cutout",
                 "--summary-out",
                 str(summary_b_path),
             ])
@@ -697,6 +800,10 @@ def run_generation(
                     "cell_width": int(aj.get("cellWidth") or csz),
                     "cell_height": int(aj.get("cellHeight") or csz),
                     "source_kind": "wan2.2_14b_i2v",
+                    "body_type": motion_body,
+                    "motion_contract": ("articulated_aerial" if motion_body in ("flying", "floating") else
+                                        "articulated_locomotion" if act in ("walk", "run") and motion_body not in NON_STRIDING else
+                                        "subtle_idle" if act == "idle" else ""),
                 })
 
             for d_mir, d_src in mirror_subset.items():
@@ -729,6 +836,10 @@ def run_generation(
                     "cell_width": int(mir_aj.get("cellWidth") or csz),
                     "cell_height": int(mir_aj.get("cellHeight") or csz),
                     "source_kind": f"mirrored_{src_cname}",
+                    "body_type": motion_body,
+                    "motion_contract": ("articulated_aerial" if motion_body in ("flying", "floating") else
+                                        "articulated_locomotion" if act in ("walk", "run") and motion_body not in NON_STRIDING else
+                                        "subtle_idle" if act == "idle" else ""),
                 })
 
             for d in directions:
@@ -785,6 +896,56 @@ def run_generation(
     updated = directional_character.save_directional_kit_raw(DIR_ROOT, kit)
     print(f"[DirChar] Complete for {kit['id']} ({len(updated_dirs)} dirs, {len(clips_records)} clips) in {total_wall}s", flush=True)
     return updated
+
+
+
+def _try_replace_hero_view(
+    *, hero_alt: dict[str, Any], hf: str, rr_by_name: dict[str, Any], kit_id: str, jdir: Path,
+    dir_imgs: dict[str, Image.Image], neighbors_of: dict[str, list[str]], mirror_map: dict[str, str],
+    csz: int, is_px: bool, core_h: Any, archetype: str,
+    accepted_raw: dict[str, Image.Image] | None = None,
+) -> bool:
+    """Swap the reused hero for its strict regenerated view only if that un-collapses the pair.
+
+    The user's own hero image is kept whenever it is already distinct from its neighbours.
+    """
+    h_other = str(hero_alt["other"])
+    rec = rr_by_name.get(f"{kit_id}_dir_{hf}_heroalt", {})
+    cand_str = rec.get("cutout_png") or rec.get("raw_png")
+    if not (cand_str and Path(cand_str).is_file()):
+        return False
+    with Image.open(cand_str) as cim:
+        raw_candidate = cim.convert("RGBA")
+        cand = directional_character.normalize_direction_sprite(
+            raw_candidate, csz, pixel_crisp=is_px, target_core_height_px=core_h, max_width_ratio=0.94
+        )
+    cand, flipped = directional_character.align_to_reference_facing(cand, dir_imgs[hf], archetype)
+    paths: dict[str, Path] = {}
+    for key in {hf, h_other, *neighbors_of.get(hf, [])}:
+        if key in dir_imgs:
+            paths[key] = jdir / f"_heroalt_current_{key}.png"
+            dir_imgs[key].save(paths[key], "PNG")
+    cand_path = jdir / f"_heroalt_{hf}.png"
+    cand.save(cand_path, "PNG")
+    measure = directional_character.measure_direction_pair_similarity
+    collapsed = directional_character.angle_pair_collapsed
+    before = measure(paths[hf], paths[h_other])
+    if not collapsed(before):
+        print(f"[DirChar] Hero {hf.upper()} kept: {h_other.upper()} reroll already separated the pair", flush=True)
+        return False
+    after = measure(cand_path, paths[h_other])
+    blocked = [nb for nb in neighbors_of.get(hf, [])
+               if nb != h_other and nb not in mirror_map and nb in paths and collapsed(measure(cand_path, paths[nb]))]
+    if collapsed(after) or blocked:
+        print(f"[DirChar] Hero {hf.upper()} kept: strict view did not separate it (vs {h_other.upper()} "
+              f"rgb_mad {before['rgb_mad']} -> {after['rgb_mad']}, collapsed with {blocked or 'none'})", flush=True)
+        return False
+    print(f"[DirChar] Hero {hf.upper()} replaced by strict {hf.upper()} view (it duplicated {h_other.upper()}): "
+          f"rgb_mad {before['rgb_mad']} -> {after['rgb_mad']}{', mirrored to match hero facing' if flipped else ''}", flush=True)
+    dir_imgs[hf] = cand
+    if accepted_raw is not None:
+        accepted_raw[hf] = directional_character.mirror_sprite_horizontal(raw_candidate) if flipped else raw_candidate
+    return True
 
 
 def main() -> int:

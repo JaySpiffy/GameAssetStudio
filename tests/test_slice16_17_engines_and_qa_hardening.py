@@ -18,6 +18,7 @@ from studio_runtime import (  # noqa: E402
     asset_qa,
     directional_character,
     directional_character_exporters,
+    engine_integrations,
     export_validator,
     modular_character,
     modular_character_exporters,
@@ -378,3 +379,24 @@ def test_slice16_godot4_and_generic_validation_parity(tmp_path: Path) -> None:
         assert res["valid"] is True, f"{ex['pack_id']} failed validation: {res['errors']}"
         assert expected_eng in res["detected_engines"]
         assert res["checks_passed"] >= 2
+
+def test_unity_sprite_bindings_and_texture_settings():
+    guid = engine_integrations.deterministic_guid("walk")
+    meta, ids = engine_integrations.build_unity_sprite_meta(
+        guid, width=3072, height=256, pixel_crisp=True,
+        frames=[{"x": 256 * i, "w": 256, "h": 256} for i in range(12)],
+    )
+    assert "  textureSettings:\n    serializedVersion: 2\n    filterMode: 0" in meta
+    assert "  platformSettings:\n  - serializedVersion: 4\n    buildTarget: DefaultTexturePlatform" in meta
+    assert "    maxTextureSize: 4096" in meta
+    assert "    textureCompression: 0" in meta
+    clip = engine_integrations.build_unity_anim_yaml("walk", guid, ids, fps=12)
+    # The mapping sequence belongs to m_ClipBindingConstant, not AnimationClip.
+    mapping = clip.split("    pptrCurveMapping:\n", 1)[1].splitlines()
+    assert mapping == [f"    - {{fileID: {fid}, guid: {guid}, type: 3}}" for fid in ids]
+    assert "time: 0.916666667" in clip
+    single, _ = engine_integrations.build_unity_sprite_meta(
+        guid, width=128, height=128, pivot_x=0.25, pivot_y=0.75,
+    )
+    assert "  alignment: 9" in single and "  spritePivot: {x: 0.25, y: 0.25}" in single
+    assert "    filterMode: 1" in single and "    textureCompression: 1" in single

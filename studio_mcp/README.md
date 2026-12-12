@@ -1,14 +1,49 @@
-# GameAssetStudio MCP Server
+# Spiffy Asset Studio MCP Server
 
-Zero-dependency standard **Model Context Protocol (MCP)** stdio server bridging coding agents (Google Antigravity, OpenAI Codex, Claude Code, Cursor) to the local `GameAssetStudio` backend (`http://127.0.0.1:8190`).
+Zero-dependency standard **Model Context Protocol (MCP)** stdio server bridging coding agents (Google Antigravity, OpenAI Codex, Claude Code, Cursor) to the local Spiffy Asset Studio (formerly Game Asset Studio) backend (`http://127.0.0.1:8190`).
+
+## Community 1.3.0 profiles
+
+Full mode remains the default and retains all 126 existing tools, plus
+`run_readiness_diagnostics`. Use `python studio_mcp/server.py --profile slim`
+or `GAME_ASSET_STUDIO_MCP_PROFILE=slim` for 22 initially advertised tools.
+The explicit CLI option takes precedence. No client configuration is migrated automatically.
+
+Slim includes `discover_studio_tools(query, category)` and
+`call_studio_tool(tool_name, arguments)`. Unfiltered discovery returns category
+counts; filters return at most 20 complete schemas. Search an exact tool name
+if truncated. Dispatch preserves native image content and structured errors.
+All installed tools remain accessible; dispatch can modify/delete assets.
+
+Status history is now opt-in: `include_history=false`, `history_limit=10`
+(0–50), `queue_limit=25` (1–100). Active and requested jobs are retained beyond
+the pending limit; omitted counts explain truncation. Request a specific
+`job_id` for complete asset details or `include_history=true` for recent history.
+Older servers do not accept these new arguments: inspect the schema first.
+
+`run_readiness_diagnostics` invokes Setup check. It creates and removes temporary
+storage probes, but does not generate, download models or restart services.
+See [setup and recovery](../skills/game-asset-studio/references/setup_and_recovery.md)
+for opt-in enforcement and explicit model integrity controls.
+
+Audio generation now fails on missing/substituted neural output by default.
+Set `allow_procedural_fallback=true` only when a reported substitute is acceptable,
+or choose a procedural engine explicitly. This applies to SFX, voice, dialogue and music.
 
 ## Prerequisites
-Start the Docker stack first so the studio dashboard & ComfyUI backend are listening:
 
-```powershell
-# Run Start-Studio.cmd (Windows), ./start-studio.sh (Linux/macOS), or:
-docker compose up -d
-```
+On Windows, start Docker Desktop, extract the ZIP and run **Setup Spiffy Asset Studio.cmd**.
+Use **Start-Studio.cmd** and **Stop-Studio.cmd** in that folder after setup.
+Lite omits the Studio audio service. See the [setup instructions](../README.md#quickstart)
+for other systems and memory advice.
+
+In slim mode, try `discover_studio_tools` with `{"query":"list_profiles"}`.
+Read the returned schema, then use `call_studio_tool` with
+`{"tool_name":"list_profiles","arguments":{}}`. This read-only example lists asset
+profiles. Check permissions before dispatching tools that change files.
+
+Use Wan by default. Only the user may confirm MiniMax H3 terms in the Studio
+dashboard. Never automate acceptance, even after a job returns a permission error.
 
 ## Client Setup
 
@@ -52,11 +87,12 @@ GAME_ASSET_STUDIO_URL = "http://127.0.0.1:8190"
 }
 ```
 
-## Exposed Tools (126)
+## Exposed Tools (127; full mode)
 
 ### Core Generation, Profiles, Queue, Reviews & Exports (19)
 | Tool | Purpose |
 | --- | --- |
+| `run_readiness_diagnostics` | Setup check for connection, shared storage, model presence and runtime freshness; temporary probes only |
 | `get_studio_status` | GPU/VRAM telemetry, ComfyUI readiness, active job, FIFO queue state, recent packs |
 | `list_profiles` | List built-in and custom style profiles |
 | `get_profile` | Read full profile JSON (`stylePrefix`, `negativePrompt`, geometry, cutout) |

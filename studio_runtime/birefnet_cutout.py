@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """MIT-licensed BiRefNet ONNX cutout and supersampled game-sprite exporter.
 
-Runs inside game-asset-studio container using onnxruntime on CPU so ComfyUI's
-GPU VRAM cache stays untouched. Supports smooth LANCZOS game sprites or
+Uses the available GPU provider, with explicit CPU selection for lower-spec systems.
+CUDA cutout uses a bounded, reusable allocation pool. Supports smooth LANCZOS game sprites or
 crisp nearest-neighbor quantized pixel art.
 """
 from __future__ import annotations
@@ -12,8 +12,10 @@ import gc
 import math
 import os
 import site
+import subprocess
 import sys
 import threading
+import weakref
 from pathlib import Path
 from typing import Any
 
@@ -22,7 +24,7 @@ import onnxruntime as ort
 from PIL import Image
 from scipy import ndimage
 
-DEFAULT_MODEL = Path("/workspace/ComfyUI/models/birefnet/BiRefNet-general-epoch_244.onnx")
+DEFAULT_MODEL = next((p for p in (Path("/workspace/ComfyUI/models/birefnet/BiRefNet-general-epoch_244.onnx"), Path(__file__).resolve().parent.parent / "models/birefnet/BiRefNet-general-epoch_244.onnx") if p.is_file()), Path(__file__).resolve().parent.parent / "models/birefnet/BiRefNet-general-epoch_244.onnx")
 IMAGENET_MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
 IMAGENET_STD = np.array([0.229, 0.224, 0.225], dtype=np.float32)
 _INV_255_STD = (1.0 / (255.0 * IMAGENET_STD)).astype(np.float32)
@@ -30,6 +32,11 @@ _MEAN_DIV_STD = (IMAGENET_MEAN / IMAGENET_STD).astype(np.float32)
 _NVIDIA_DLLS_REGISTERED = False
 _DLL_HANDLES: list = []
 _SESSION_LOCK = threading.RLock()
+_CUDA_RUN_LOCK = threading.Lock()
+_DEFAULT_ARENA_MIB = 8192
+# Driver, convolution workspace and other allocations outside ONNX Runtime's arena.
+_CUDA_RESERVE_MIB = 2048
+_GPU_SESSION_REFS = []
 _CACHED_SESSIONS: dict[str, ort.InferenceSession] = {}
 _CPU_FALLBACK_SESSIONS: dict[str, ort.InferenceSession] = {}
 
@@ -200,7 +207,13 @@ def punch_interior_matte_pockets(
         if area < min_px or area >= max_px:
             continue
         comp = labels == cid
-        if float(rgb_f[comp].std(axis=0).max()) >= float(max_interior_std):
+        colours = rgb_f[comp]
+        if float(colours.std(axis=0).max()) >= float(max_interior_std):
+            continue
+        # Video allows a wider brightness tolerance than a still. Opposing
+        # channel offsets can fit that box while describing a different hue
+        # (for example, shadowed brown fur over a blue-grey matte).
+        if tol > 12 and np.ptp(np.median(colours, axis=0) - bg) > 24:
             continue
         if raw_p is not None and float(np.percentile(raw_p[comp], 75)) > float(raw_prob_max):
             continue
@@ -286,56 +299,204 @@ def resize_premultiplied_rgba(
     return rgb_u8, a_u8
 
 
-def create_session(model_path: Path = DEFAULT_MODEL) -> ort.InferenceSession:
+def _device_policy() -> str:
+    policy = os.environ.get("STUDIO_BIREFNET_DEVICE", "auto").strip().lower()
+    if policy not in {"auto", "cpu"}:
+        raise ValueError("STUDIO_BIREFNET_DEVICE must be auto or cpu")
+    return "cpu" if os.environ.get("STUDIO_CPU_ONLY") == "1" else policy
+
+
+def _cpu_thread_count() -> int:
+    raw = os.environ.get("STUDIO_CUTOUT_CPU_THREADS", "0").strip()
+    try:
+        threads = int(raw)
+    except ValueError:
+        raise ValueError("STUDIO_CUTOUT_CPU_THREADS must be an integer from 0 to 64") from None
+    if not 0 <= threads <= 64:
+        raise ValueError("STUDIO_CUTOUT_CPU_THREADS must be an integer from 0 to 64")
+    return threads
+
+
+def _check_cpu_headroom(cgroup: Path = Path("/sys/fs/cgroup")) -> None:
+    """Avoid a known CPU cutout OOM in a memory-constrained container."""
+    try:
+        limit = int((cgroup / "memory.max").read_text())
+        current = int((cgroup / "memory.current").read_text())
+        # Clean file cache, including the model file, can be reclaimed.
+        stats = dict(line.split() for line in (cgroup / "memory.stat").read_text().splitlines())
+        reclaimable = int(stats.get("inactive_file", 0))
+    except (OSError, ValueError):
+        return  # Native launch or no finite cgroup v2 limit.
+    if limit - max(0, current - reclaimable) < 8 * 1024**3:
+        raise RuntimeError("BiRefNet CPU cutout needs 8 GiB of available container RAM. "
+                           "Free GPU memory or use the standard Studio memory limits.")
+
+
+def _session_options(*, cpu: bool) -> dict:
+    options = ort.SessionOptions()
+    options.use_deterministic_compute = True
+    threads = _cpu_thread_count()
+    if cpu:
+        _check_cpu_headroom()
+        # Do not retain the largest temporary buffers across CPU frames.
+        options.enable_cpu_mem_arena = False
+        options.enable_mem_pattern = False
+        threads = threads or 4
+    if threads:
+        options.intra_op_num_threads = threads
+        options.inter_op_num_threads = 1
+    return {"sess_options": options}
+
+
+def create_session(model_path: Path = DEFAULT_MODEL, *, strict_gpu: bool = False,
+                   profile_prefix: str | None = None, cuda_arena_mib: int | None = None,
+                   cuda_arena_strategy: str = "kNextPowerOfTwo") -> ort.InferenceSession:
     if not model_path.is_file():
         raise FileNotFoundError(f"BiRefNet ONNX model missing: {model_path}")
-    _register_nvidia_dlls()
+    from studio_runtime import execution_policy as ep
+    policy = _device_policy()
+    candidate = ep.gpu_first_enabled()
+    adaptive = cuda_arena_mib is not None and cuda_arena_mib > 8192
+    admission = None
+    if strict_gpu and policy == "cpu":
+        raise RuntimeError("Strict GPU cutout conflicts with explicit CPU policy")
+    if policy != "cpu":
+        _register_nvidia_dlls()
     avail = set(ort.get_available_providers())
+    if strict_gpu and "CUDAExecutionProvider" not in avail:
+        raise RuntimeError("Strict GPU cutout requires CUDAExecutionProvider; no fallback allowed")
+    baseline = None
+    arena = _DEFAULT_ARENA_MIB if cuda_arena_mib is None else cuda_arena_mib
+    # Budget the normal worker too, independently of the experimental GPU-first
+    # policy used by other engines. A cached session pays this probe only once.
+    if not adaptive and policy != "cpu" and "CUDAExecutionProvider" in avail:
+        try:
+            sample = ep.board_sample()
+        except (OSError, subprocess.SubprocessError, ep.MemoryReleaseError) as exc:
+            if strict_gpu or candidate or cuda_arena_mib is not None:
+                raise ep.MemoryReleaseError("Cannot verify CUDA cutout headroom") from exc
+            sample = None
+        if ep.choose_full_decode(sample, required_mib=arena + _CUDA_RESERVE_MIB) == "cpu":
+            if strict_gpu or cuda_arena_mib is not None:
+                raise ep.MemoryReleaseError("Insufficient verified GPU headroom for strict BiRefNet; no inference started")
+            print("[BiRefNet] Using CPU before model load: insufficient or unknown CUDA headroom")
+            policy = "cpu"
+        else:
+            baseline = sample.used_mib
+    if adaptive:
+        if policy == 'cpu' or 'CUDAExecutionProvider' not in avail:
+            raise RuntimeError('Adaptive GPU arena requires CUDA; no fallback')
+        admission = ep.admit_cuda_arena(cuda_arena_mib)
+        baseline = admission['baseline_used_mib']
     preferred: list[Any] = []
-    if "CUDAExecutionProvider" in avail:
-        preferred.append(
-            (
-                "CUDAExecutionProvider",
-                {
-                    "cudnn_conv_algo_search": "HEURISTIC",
-                    "do_copy_in_default_stream": True,
-                    "arena_extend_strategy": "kSameAsRequested",
-                },
-            )
-        )
-    if "DmlExecutionProvider" in avail:
+    bounded_options = None
+    if "CUDAExecutionProvider" in avail and policy != "cpu":
+        bounded_options = ep.cuda_arena_options(arena, strategy=cuda_arena_strategy, admission=admission)
+        preferred.append(("CUDAExecutionProvider", bounded_options))
+    if "DmlExecutionProvider" in avail and policy != "cpu":
         preferred.append("DmlExecutionProvider")
     if "CPUExecutionProvider" in avail or not preferred:
         preferred.append("CPUExecutionProvider")
 
+    cpu_only = preferred == ["CPUExecutionProvider"]
+    options = _session_options(cpu=cpu_only)
+    if profile_prefix is not None:
+        session_options = options["sess_options"]
+        session_options.enable_profiling = True
+        session_options.profile_file_prefix = profile_prefix
     try:
-        sess = ort.InferenceSession(str(model_path), providers=preferred)
+        if adaptive:
+            ep.validate_arena_admission(admission, cuda_arena_mib)
+        sess = ort.InferenceSession(str(model_path), providers=preferred, **options)
     except Exception:
-        sess = ort.InferenceSession(str(model_path), providers=["CPUExecutionProvider"])
+        if cpu_only or strict_gpu or candidate or adaptive or cuda_arena_mib is not None:
+            raise  # Candidate errors require an explicit CPU rerun, never a hidden retry.
+        print('[BiRefNet] GPU session creation failed; using legacy CPU fallback')
+        sess = ort.InferenceSession(str(model_path), providers=["CPUExecutionProvider"], **_session_options(cpu=True))
     active = sess.get_providers()[0] if sess.get_providers() else "CPUExecutionProvider"
-    print(f"[BiRefNet] ORT provider: {active}")
+    cuda_active = active == "CUDAExecutionProvider"
+    if strict_gpu or adaptive or (candidate and policy != "cpu" and "CUDAExecutionProvider" in avail):
+        if not cuda_active:
+            raise RuntimeError("Strict GPU cutout did not load CUDA; no fallback allowed")
+    if cuda_active or candidate or cuda_arena_mib is not None:
+        # Route ordinary fallback through the RAM check, keeping explicit
+        # CUDA qualification runs strict and free of hidden retries.
+        sess.disable_fallback()
+        sess._studio_cuda_cutout = cuda_active
+        sess._studio_strict_gpu = active != "CPUExecutionProvider" and (
+            strict_gpu or candidate or cuda_arena_mib is not None
+        )
+    if (candidate or adaptive) and active == 'CUDAExecutionProvider':
+        _GPU_SESSION_REFS.append((str(Path(model_path).resolve()), weakref.ref(sess), baseline))
+    if admission is not None:
+        sess._studio_arena_admission = admission
+    print(f"[BiRefNet] ORT provider: {active}; bounded_arena={bounded_options}; candidate={candidate}")
     return sess
 
 
-def get_cached_session(model_path: Path = DEFAULT_MODEL) -> ort.InferenceSession:
+def get_cached_session(model_path: Path = DEFAULT_MODEL, *, strict_gpu: bool = False,
+                       profile_prefix: str | None = None, cuda_arena_mib: int | None = None,
+                   cuda_arena_strategy: str = "kNextPowerOfTwo") -> ort.InferenceSession:
     """Return thread-safe process-cached BiRefNet session; call release_cached_session() before heavy ComfyUI VRAM phases."""
-    key = str(Path(model_path).resolve())
+    path_key = str(Path(model_path).resolve())
+    key = path_key + "|device=" + _device_policy() + "|threads=" + str(_cpu_thread_count())
+    from studio_runtime.execution_policy import gpu_first_enabled
+    key += '|execution=' + str(gpu_first_enabled()) + '|arena=' + str(cuda_arena_mib) + '|strategy=' + cuda_arena_strategy
+    if strict_gpu or profile_prefix is not None:
+        key += "|strict=" + str(strict_gpu) + "|profile=" + str(profile_prefix)
     with _SESSION_LOCK:
+        # A policy change must not silently return a cached GPU session.
+        for old_key in list(_CACHED_SESSIONS):
+            if old_key.split("|device=", 1)[0] == path_key and old_key != key:
+                del _CACHED_SESSIONS[old_key]
+                for fallback_key in list(_CPU_FALLBACK_SESSIONS):
+                    if fallback_key.split("|", 1)[0] == path_key:
+                        del _CPU_FALLBACK_SESSIONS[fallback_key]
         sess = _CACHED_SESSIONS.get(key)
         if sess is None:
-            sess = create_session(model_path)
+            if gpu_first_enabled():
+                # A failed policy switch may already have removed cache ownership;
+                # retained caller references still prohibit a second GPU session.
+                release_cached_session()
+            sess = (create_session(model_path, strict_gpu=strict_gpu, profile_prefix=profile_prefix,
+                                   cuda_arena_mib=cuda_arena_mib, cuda_arena_strategy=cuda_arena_strategy)
+                    if strict_gpu or profile_prefix is not None or cuda_arena_mib is not None
+                    or cuda_arena_strategy != 'kNextPowerOfTwo' else create_session(model_path))
             _CACHED_SESSIONS[key] = sess
         return sess
 
 
 def release_cached_session(model_path: Path | None = None) -> None:
-    """Release cached BiRefNet GPU session(s) so ComfyUI diffusion has uncontested VRAM."""
+    """Drop both primary and CPU fallback cache ownership; callers must release active references too."""
     with _SESSION_LOCK:
         if model_path is None:
             _CACHED_SESSIONS.clear()
+            _CPU_FALLBACK_SESSIONS.clear()
         else:
-            _CACHED_SESSIONS.pop(str(Path(model_path).resolve()), None)
+            path_key = str(Path(model_path).resolve())
+            for cache in (_CACHED_SESSIONS, _CPU_FALLBACK_SESSIONS):
+                for key in list(cache):
+                    if key.split("|", 1)[0] == path_key:
+                        del cache[key]
     gc.collect()
+    from studio_runtime import execution_policy as ep
+    if ep.gpu_first_enabled():
+        tracked = list(_GPU_SESSION_REFS)
+        live = [(path, ref, baseline) for path, ref, baseline in tracked if ref() is not None]
+        _GPU_SESSION_REFS[:] = live
+        target = str(Path(model_path).resolve()) if model_path is not None else None
+        if any(target is None or path == target for path, ref, baseline in live):
+            raise ep.MemoryReleaseError('BiRefNet session is still owned by a caller; release it before another GPU stage')
+        if live:
+            return  # Unrelated explicitly retained models are not ours to unload.
+        if tracked and os.environ.get('STUDIO_CPU_ONLY') != '1':
+            baseline = min(base for _, _, base in tracked if base is not None)
+            def probe():
+                sample = ep.board_sample()
+                # Context/driver residue may remain, but not model-sized residency.
+                return ep.MemorySample(sample.total_mib, sample.free_mib,
+                                       max(0, sample.used_mib - baseline - 256), 0)
+            ep.wait_for_release(probe, reserve_mib=1024)
 
 
 def predict_alpha_birefnet(
@@ -343,8 +504,12 @@ def predict_alpha_birefnet(
     model_path: Path = DEFAULT_MODEL,
     infer_size: int = 1024,
     session: ort.InferenceSession | None = None,
+    *,
+    allow_fallback: bool = True,
 ) -> Image.Image:
     sess = session or create_session(model_path)
+    if getattr(sess, "_studio_strict_gpu", False):
+        allow_fallback = False
 
     in_meta = sess.get_inputs()[0]
     in_name = in_meta.name
@@ -367,17 +532,26 @@ def predict_alpha_birefnet(
     nchw = np.transpose(arr, (2, 0, 1))[None, ...]
 
     try:
-        raw_pred = sess.run([out_name], {in_name: nchw})[0]
+        # Parallel callers may share a cached session. Keep only one frame's
+        # intermediate tensors live, even when CPU preprocessing overlaps.
+        if getattr(sess, "_studio_cuda_cutout", False):
+            with _CUDA_RUN_LOCK:
+                raw_pred = sess.run([out_name], {in_name: nchw})[0]
+        else:
+            raw_pred = sess.run([out_name], {in_name: nchw})[0]
     except Exception:
+        if not allow_fallback:
+            raise
         active = sess.get_providers()[0] if sess.get_providers() else "CPUExecutionProvider"
         if active == "CPUExecutionProvider":
             raise
         print(f"[BiRefNet] {active} failed at runtime; falling back to CPUExecutionProvider")
-        fallback_key = str(Path(model_path).resolve())
-        cpu_sess = _CPU_FALLBACK_SESSIONS.get(fallback_key)
-        if cpu_sess is None:
-            cpu_sess = ort.InferenceSession(str(model_path), providers=["CPUExecutionProvider"])
-            _CPU_FALLBACK_SESSIONS[fallback_key] = cpu_sess
+        fallback_key = str(Path(model_path).resolve()) + "|threads=" + str(_cpu_thread_count())
+        with _SESSION_LOCK:
+            cpu_sess = _CPU_FALLBACK_SESSIONS.get(fallback_key)
+            if cpu_sess is None:
+                cpu_sess = ort.InferenceSession(str(model_path), providers=["CPUExecutionProvider"], **_session_options(cpu=True))
+                _CPU_FALLBACK_SESSIONS[fallback_key] = cpu_sess
         raw_pred = cpu_sess.run([out_name], {in_name: nchw})[0]
     mask = np.squeeze(raw_pred).astype(np.float32)
     if mask.ndim != 2:

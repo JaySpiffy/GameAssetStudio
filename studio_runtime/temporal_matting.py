@@ -93,6 +93,59 @@ def estimate_frame_translation(
     return (float(best_dy), float(best_dx))
 
 
+def _recover_matte_dropouts(
+    rgb: np.ndarray,
+    alpha: np.ndarray,
+    neighbor: np.ndarray,
+    bg: np.ndarray,
+) -> int:
+    """Restore supported foreground lost on a uniform matte, in place.
+
+    Dark moving details can vanish for several frames. Use colour evidence
+    from this frame only, with an adjacent frame as a spatial constraint.
+    """
+    border = np.concatenate((rgb[0], rgb[-1], rgb[:, 0], rgb[:, -1]))
+    if np.percentile(np.max(np.abs(border - bg.reshape(3)), axis=1), 95) > 7:
+        return 0
+    solid = alpha >= 0.75
+    area = int(solid.sum())
+    if area < 128:
+        return 0
+
+    # A simple darkening of the ground is not evidence for a missing limb.
+    diff = rgb - bg
+    contrast = np.max(np.abs(diff), axis=2)
+    chroma = np.ptp(diff, axis=2)
+    missing = (alpha < 0.5) & (contrast >= 13) & (chroma >= 11)
+    # Ignore one-pixel fringes. A candidate must join the current silhouette.
+    core = ndimage.binary_erosion(missing)
+    if not core.any():
+        return 0
+    labels, count = ndimage.label(ndimage.binary_dilation(core) & missing)
+    sizes = np.bincount(labels.ravel(), minlength=count + 1)
+    viable = (sizes >= max(18, area * 0.0006)) & (sizes <= area * 0.10)
+    viable[0] = False
+    if not viable.any():
+        return 0
+    near_body = ndimage.binary_dilation(solid, iterations=2)
+    contact = np.bincount(labels[near_body], minlength=count + 1)
+    lost = np.bincount(labels[alpha < 0.05], minlength=count + 1)
+    # Require a substantial region with no matte, not a translucent edge.
+    viable &= (contact >= 3) & (lost >= 0.35 * sizes)
+    if not viable.any():
+        return 0
+    radius = max(3, int(round(area ** 0.5 * 0.055)))
+    support = ndimage.maximum_filter(neighbor, size=2 * radius + 1) >= 0.75
+    supported = np.bincount(labels[support], minlength=count + 1)
+    viable &= supported >= 0.35 * sizes
+    # Qualify whole components. Clipping to the support map can sever a moving foot.
+    repair = viable[labels]
+    if not repair.any():
+        return 0
+    alpha[repair] = np.maximum(alpha[repair], np.clip((contrast[repair] - 9) / 10, 0, 1))
+    return int(repair.sum())
+
+
 def refine_sequence_temporal_matting(
     rgb_frames: list[np.ndarray],
     alpha_probs: list[np.ndarray],
@@ -141,11 +194,26 @@ def refine_sequence_temporal_matting(
     out_alphas: list[np.ndarray] = []
     recovered_total = 0
     suppressed_total = 0
+    dropout_total = 0
+    matte_changes = 0
 
     for i in range(n):
         p_cur = probs[i].copy()
         rgb_f = rgb_frames[i].astype(np.float32)
-        bg_dist = np.linalg.norm(rgb_f - bg_vec, axis=2)
+        # Video diffusion can change a solid backdrop from charcoal to grey
+        # or white within a clip. Comparing every frame to frame zero then
+        # restores empty space where a wing was visible in adjacent frames.
+        frame_bg = bg_vec
+        rim = np.concatenate((rgb_f[0], rgb_f[-1], rgb_f[:, 0], rgb_f[:, -1]))
+        rim_alpha = np.concatenate((p_cur[0], p_cur[-1], p_cur[:, 0], p_cur[:, -1]))
+        clear = rim[rim_alpha < .10]
+        if len(clear) >= .75 * len(rim):
+            candidate = np.median(clear, axis=0)
+            if (np.max(np.abs(candidate - bg_vec)) >= 10
+                    and np.percentile(np.max(np.abs(clear - candidate), axis=1), 90) <= 12):
+                frame_bg = candidate.reshape(1, 1, 3)
+                matte_changes += 1
+        bg_dist = np.linalg.norm(rgb_f - frame_bg, axis=2)
 
         if n >= 3:
             if i == 0:
@@ -168,6 +236,9 @@ def refine_sequence_temporal_matting(
             recover_mask = (p_cur < 0.55) & both_strong & (
                 (p_cur >= recover_low) | (bg_dist >= 24.0)
             )
+            if frame_bg is not bg_vec:
+                # Do not turn a weak translucent edge on the new matte opaque.
+                recover_mask &= (bg_dist >= 32.0) & (p_cur >= recover_low)
             if recover_mask.any():
                 recovered_total += int(recover_mask.sum())
                 consensus = 0.5 * (p_prev + p_next)
@@ -185,6 +256,10 @@ def refine_sequence_temporal_matting(
             if fringe.any():
                 tri_med = np.median(np.stack([p_prev, p_cur, p_next], axis=0), axis=0)
                 p_cur = np.where(fringe, 0.55 * p_cur + 0.45 * tri_med, p_cur)
+
+            # This colour-based repair assumes a stable studio background.
+            if pixel_art_grid <= 0 and frame_bg is bg_vec:
+                dropout_total += _recover_matte_dropouts(rgb_f, p_cur, np.maximum(p_prev, p_next), frame_bg)
 
         a_u8 = np.clip(np.rint(p_cur * 255.0), 0, 255).astype(np.uint8)
         a_u8[a_u8 < 12] = 0
@@ -217,5 +292,7 @@ def refine_sequence_temporal_matting(
         "backend": "temporal_flow",
         "recovered_flicker_px": recovered_total,
         "suppressed_spike_px": suppressed_total,
+        "recovered_dropout_px": dropout_total,
+        "adjusted_matte_frames": matte_changes,
         "exposure_adjusted_frames": exp_adjusted,
     }

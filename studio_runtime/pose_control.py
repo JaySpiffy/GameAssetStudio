@@ -656,6 +656,9 @@ def render_action_pose_sequence(
             return_to_start=return_to_start,
         )
     act = str(action or "walk").strip().lower()
+    if not any(token in act for token in ('walk', 'run', 'kick', 'attack', 'punch', 'strike',
+                                          'slash', 'jump', 'death', 'ko', 'hurt', 'idle', 'breath', 'stand')):
+        raise ValueError(f'Unsupported built-in pose action: {action!r}; provide compatible custom keyframes. Idle was not substituted.')
     fac = str(facing or "e").strip().lower()
     n = max(5, int(frame_count))
     out_dir.mkdir(parents=True, exist_ok=True)

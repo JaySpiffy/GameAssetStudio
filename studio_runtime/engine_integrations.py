@@ -45,6 +45,19 @@ def build_unity_sprite_meta(
     py_unity = round(max(0.0, min(1.0, 1.0 - float(pivot_y))), 4)
     filter_mode = 0 if pixel_crisp else 1
     comp_mode = 0 if pixel_crisp else 1
+    # Unity reads filtering and compression from nested importer settings.
+    max_size = min(16384, 1 << (max(2048, int(width), int(height)) - 1).bit_length())
+    texture_settings = [
+        "  textureSettings:",
+        "    serializedVersion: 2",
+        f"    filterMode: {filter_mode}",
+        "  platformSettings:",
+        "  - serializedVersion: 4",
+        "    buildTarget: DefaultTexturePlatform",
+        f"    maxTextureSize: {max_size}",
+        "    textureFormat: -1",
+        f"    textureCompression: {comp_mode}",
+    ]
     bl, bt, br, bb = (max(0, int(v)) for v in sprite_border)
 
     sec_lines = ["  secondarySpriteTextures: []"]
@@ -70,15 +83,14 @@ def build_unity_sprite_meta(
             "    enableMipMap: 0",
             "  textureType: 8",
             "  spriteMode: 1",
+            "  alignment: 9",
             f"  spritePixelsToUnits: {max(1, int(ppu))}",
             f"  spritePivot: {{x: {px}, y: {py_unity}}}",
             f"  spriteBorder: {{x: {bl}, y: {bb}, z: {br}, w: {bt}}}",
-            f"  filterMode: {filter_mode}",
-            f"  textureCompression: {comp_mode}",
             "  alphaIsTransparency: 1",
             "  spriteMeshType: 1",
             *sec_lines,
-            "  platformSettings: []",
+            *texture_settings,
             "",
         ]
         return ("\n".join(lines), internal_ids)
@@ -147,15 +159,13 @@ def build_unity_sprite_meta(
         "  spriteMode: 2",
         f"  spritePixelsToUnits: {max(1, int(ppu))}",
         f"  spritePivot: {{x: {px}, y: {py_unity}}}",
-        f"  filterMode: {filter_mode}",
-        f"  textureCompression: {comp_mode}",
         "  alphaIsTransparency: 1",
         "  spriteSheet:",
         "    serializedVersion: 2",
         "    sprites:",
         *sprite_blocks,
         *sec_lines,
-        "  platformSettings: []",
+        *texture_settings,
         "",
     ])
     return ("\n".join(lines), internal_ids)
@@ -178,8 +188,8 @@ def build_unity_anim_yaml(
     use_var = bool(frame_durations_s and len(frame_durations_s) == len(ids))
     t_acc = 0.0
     for i, fid in enumerate(ids):
-        t = round(t_acc if use_var else (i / float(rate)), 4)
-        pptr_entries.append(f"  - {{fileID: {fid}, guid: {sheet_guid}, type: 3}}")
+        t = round(t_acc if use_var else (i / float(rate)), 9)
+        pptr_entries.append(f"    - {{fileID: {fid}, guid: {sheet_guid}, type: 3}}")
         curve_keys.extend([
             "    - serializedVersion: 2",
             f"      time: {t}",

@@ -22,7 +22,7 @@ try:
 except ImportError:
     import character_identity as ci  # type: ignore[no-redef]
 
-QA_FORMAT_VERSION = 4
+QA_FORMAT_VERSION = 8
 POSE_KINDS = tuple(sorted(ci.CHARACTER_KIT_POSES, key=len, reverse=True))
 
 
@@ -450,7 +450,15 @@ def _build_advisory(qa_grade: str, flags: list[str]) -> str:
     if qa_grade == "pass" and not flags:
         return "Technical checks passed — human review required to verify anatomy & equipment"
     if flags:
-        return "Needs human review: " + ", ".join(flags)
+        tips = {
+            "silhouette_edge_review": "Check for cropped edges. Leave space around the subject in all poses.",
+            "scale_pumping": "Check body size through the action. Match the scale of the start and target poses.",
+            "loop_seam_pop": "Compare the last frame with the first. Try a matching end pose for a smoother loop.",
+            "defeat_pose_review": "Supply a collapsed end pose to guide the final frame.",
+        }
+        tip = next((tips[f] for f in flags if f in tips), "")
+        message = "Needs human review: " + ", ".join(flags)
+        return f"{message}. {tip}" if tip else message
     return f"Needs human review ({qa_grade})"
 
 
@@ -1089,8 +1097,113 @@ def analyze_still_qa(
     }
 
 
-def analyze_animation_qa(sheet_path: Path, anim_json: dict[str, Any]) -> dict[str, Any]:
+def _collapse_needs_review(frames: list[Image.Image]) -> bool:
+    """A distinct defeated pose should persist through the end of a one-shot."""
+    if len(frames) < 3:
+        return False
+    start = np.asarray(frames[0].convert("RGBA").getchannel("A")) > 127
+    if start.all() or start.sum() < 64:
+        return False
+    for frame in frames[-2:]:
+        end = np.asarray(frame.convert("RGBA").getchannel("A")) > 127
+        if (start & end).sum() < 0.85 * (start | end).sum():
+            return False
+    return True
+
+
+def _recovery_review(first: Image.Image, last: Image.Image) -> str:
+    """Distinguish a likely mirror from a more general failure to recover."""
+    def mask(frame):
+        alpha = frame.convert("RGBA").getchannel("A").point(lambda v: 255 if v > 127 else 0)
+        box = alpha.getbbox()
+        if not box or min(box[2] - box[0], box[3] - box[1]) < 8:
+            return None
+        return np.asarray(alpha.crop(box).resize((64, 64), Image.Resampling.BOX), dtype=np.float32)
+
+    a, b = mask(first), mask(last)
+    if a is None or b is None:
+        return ""
+
+    def overlap(x, y):
+        return float(np.minimum(x, y).sum() / max(1, np.maximum(x, y).sum()))
+
+    mirrored = overlap(a, b[:, ::-1])
+    direct = overlap(a, b)
+    if mirrored >= 0.60 and mirrored - direct >= 0.20 and overlap(a, a[:, ::-1]) < 0.7:
+        return "recovery_facing_review"
+    return "recovery_pose_review" if direct < 0.65 else ""
+
+
+def _walk_silhouette_review(frames: list[Image.Image], reference: Path | None) -> dict[str, Any]:
+    """Look for a new large component or a sustained change to a solo walk.
+
+    An extra actor can overlap the subject, even from the first frame. Compare
+    with the source when available. Shape mismatch does not identify an actor.
+    """
+    def describe(image: Image.Image):
+        mask = np.asarray(image.convert("RGBA"))[:, :, 3] > 127
+        ys, xs = np.where(mask)
+        if len(ys) < 64 or mask.all():
+            return None
+        mask = mask[ys.min():ys.max()+1, xs.min():xs.max()+1]
+        height, width = mask.shape
+        labels, count = ndimage.label(mask, structure=np.ones((3, 3), dtype=bool))
+        areas = np.bincount(labels.ravel())[1:]
+        large = 0
+        if count > 1:
+            threshold = areas.max() * 0.30
+            for area, region in zip(areas, ndimage.find_objects(labels)):
+                if area >= threshold and region[0].stop - region[0].start >= 0.55 * height:
+                    large += 1
+        # Scale-independent coverage above the stride. Ignore small detached specks.
+        main = (labels == (1 + int(areas.argmax())))
+        y, x = np.where(main)
+        main = main[y.min():y.max()+1, x.min():x.max()+1]
+        h, w = main.shape
+        upper = np.asarray(Image.fromarray(main.astype(np.uint8) * 255).resize(
+            (32, 32), Image.Resampling.BOX), dtype=np.float32)[:12]
+        return large >= 2, upper, w / h, float(main[:max(1, h // 4)].sum() / main.sum())
+
+    if not frames:
+        return {}
+    source = None
+    if reference and reference.is_file():
+        with Image.open(reference) as im:
+            source = describe(im)
+    baseline = source or describe(frames[0])
+    if baseline is None or baseline[0]:
+        return {}
+    extra, overlaps, aspects, top = [], [], [], []
+    for index, frame in enumerate(frames):
+        desc = describe(frame)
+        if desc is None:
+            continue
+        multiple, upper, aspect, mass = desc
+        if multiple:
+            extra.append(index)
+        overlaps.append(float(np.minimum(upper, baseline[1]).sum() / max(1, np.maximum(upper, baseline[1]).sum())))
+        aspects.append(aspect)
+        top.append(mass)
+    result = {"extra_component_frames": extra, "source_compared": source is not None}
+    if source and len(overlaps) >= 4:
+        similarity = float(np.median(overlaps))
+        proportion = float(np.median(aspects)) / baseline[2]
+        delta = abs(float(np.median(top)) - baseline[3])
+        # Distinguish an altered upper silhouette from normal leg spread or bobbing.
+        changed = proportion < 0.70 or proportion > 1.43 or delta > max(0.045, baseline[3] * 0.35)
+        result.update(upper_overlap=round(similarity, 3), sustained_mismatch=similarity < 0.50 and changed)
+    return result
+
+
+def analyze_animation_qa(sheet_path: Path, anim_json: dict[str, Any], ref_png_path: Path | None = None) -> dict[str, Any]:
     """Analyze a sprite sheet PNG for loop continuity, baseline stability, flash washout, and static tails."""
+    try:
+        with Image.open(sheet_path) as probe:
+            probe.verify()
+    except (OSError, ValueError, SyntaxError):
+        return {"qa_score": 0, "qa_grade": "fail", "technical_grade": "fail",
+                "human_review_required": True, "qa_advisory": "Unreadable or incomplete animation sheet",
+                "qa_flags": ["unreadable_animation_sheet"], "qa_metrics": {}}
     frames_meta = anim_json.get("frames") or []
     if not frames_meta:
         return {
@@ -1133,7 +1246,7 @@ def analyze_animation_qa(sheet_path: Path, anim_json: dict[str, Any]) -> dict[st
             crop_hashes.append(hashlib.sha256(arr.tobytes()).hexdigest())
             if "boundaryOpaquePixels" in fr and fr.get("boundaryOpaquePixels") is not None:
                 boundary_bleeds.append(int(fr["boundaryOpaquePixels"]))
-            elif is_imported_sheet:
+            elif is_imported_sheet or (anim_json.get("bodyType") and not anim_json.get("trimmedAtlas")):
                 bm = arr[:, :, 3] > 128
                 boundary_bleeds.append(int(bm[:, 0].sum() + bm[:, -1].sum() + bm[0, :].sum() + bm[-1, :].sum()))
             else:
@@ -1296,11 +1409,19 @@ def analyze_animation_qa(sheet_path: Path, anim_json: dict[str, Any]) -> dict[st
         if is_imported_sheet and duplicate_frame_count > 0 and not is_pingpong:
             flags.append("duplicate_frames")
             score -= min(25.0, duplicate_frame_count * 6.0)
+        if (not is_imported_sheet and anim_json.get("bodyType") and not preserve_sparse
+                and not anim_json.get("trimmedAtlas") and max_boundary_opaque_pixels >= 3):
+            flags.append("silhouette_edge_review")
+            score -= 12
         if is_imported_sheet and max_boundary_opaque_pixels > 0:
             flags.append("frame_boundary_bleed")
             score -= min(20.0, 6.0 + max_boundary_opaque_pixels * 0.25)
         jitter_limit = 6 if is_loop else 18
-        if baseline_jitter_px > jitter_limit:
+        from studio_runtime.animation_motion_review import NON_STRIDING
+        action = str(anim_json.get("action") or "").lower()
+        grounded = ((anim_json.get("bodyType") or anim_json.get("body_type")) not in NON_STRIDING
+                    and action not in ("jump", "jump_to_idle", "fly", "hover"))
+        if grounded and baseline_jitter_px > jitter_limit:
             flags.append("foot_slide")
             score -= min(18.0, (baseline_jitter_px - jitter_limit) * 1.5)
         clip_name_low = str(anim_json.get("name") or anim_json.get("clip_name") or sheet_path.stem).strip().lower()
@@ -1313,7 +1434,7 @@ def analyze_animation_qa(sheet_path: Path, anim_json: dict[str, Any]) -> dict[st
         )
         is_wide_stance = wide_stance_frames >= max(2, n_frames // 4)
         foot_x_limit = max(10.0, round(0.08 * cell_w, 2))
-        if (not is_locomotion_or_aerial) and (not is_wide_stance) and n_frames >= 3 and max_foot_x_slide_px > foot_x_limit:
+        if grounded and (not is_locomotion_or_aerial) and (not is_wide_stance) and n_frames >= 3 and max_foot_x_slide_px > foot_x_limit:
             flags.append("foot_x_slide")
             score -= min(18.0, (max_foot_x_slide_px - foot_x_limit) * 0.9)
         if max_centroid_jump_px > 0.10 * cell_w:
@@ -1349,8 +1470,59 @@ def analyze_animation_qa(sheet_path: Path, anim_json: dict[str, Any]) -> dict[st
             flags.append("static_tail_or_lead")
             score -= 12.0
 
+    from studio_runtime.animation_motion_review import review_articulation, motion_review_policy
+    motion_policy = motion_review_policy(anim_json, sheet_path.stem)
+    # Stable idle materials can drift substantially without a bright flash or a
+    # large silhouette change. Joint colour/structure evidence is advisory only.
+    appearance_contract = str(anim_json.get("motionContract") or anim_json.get("motion_contract") or "")
+    stable_idle = "idle" in str(anim_json.get("action") or anim_json.get("name") or sheet_path.stem).lower()
+    if (stable_idle and appearance_contract != "intentional_effect" and n_frames >= 3
+            and min_palette_sim < 0.80 and min_identity_sim < 0.90):
+        flags.append("idle_appearance_review")
+        score -= 15
+    articulation = review_articulation(frame_pils, required=motion_policy['required'])
+    articulation['policy'] = motion_policy
+    flags.extend(articulation.get('flags', []))
+    if articulation.get('flags'):
+        score -= 25
+    if n_frames < 2:
+        flags.append('insufficient_animation_frames')
+        score = min(score, 50)
+
+    from studio_runtime.animation_head_review import review_heads
+    head_review = review_heads(frame_pils, anim_json, sheet_path, ref_png_path)
+    if head_review.get("changed_frames"):
+        flags.append("head_identity_review")
+        score -= 15
+    if head_review.get("exposure_frames"):
+        flags.append("head_exposure_change")
+        score -= 15
+    if anim_json.get("action") == "death" and not is_loop and _collapse_needs_review(frame_pils):
+        flags.append("defeat_pose_review")
+        score -= 15
+    if anim_json.get("recoverFacing") and len(frame_pils) >= 2:
+        recovery_flag = _recovery_review(frame_pils[0], frame_pils[-1])
+        if recovery_flag:
+            flags.append(recovery_flag)
+            score -= 15
+    silhouette = {}
+    walk = "walk" in str(anim_json.get("action") or anim_json.get("name") or sheet_path.stem).lower()
+    # Non-striding bodies still need the solo-subject check. A turn or
+    # collapse may change shape dramatically, so only compare shape on walks.
+    if (anim_json.get("bodyType") or (motion_policy["required"] and walk)) and not is_imported_sheet and not preserve_sparse:
+        silhouette = _walk_silhouette_review(frame_pils, ref_png_path)
+        if silhouette.get("extra_component_frames"):
+            flags.append("extra_figure_suspected")
+            score = min(score, 49)
+        if walk and motion_policy["required"] and silhouette.get("sustained_mismatch"):
+            flags.append("walk_source_shape_mismatch")
+            score = min(score, 49)
     qa_score = max(0, min(100, int(round(score))))
     blocked_pass = {
+        "rigid_sprite_motion", "articulation_review_unavailable", "insufficient_animation_frames",
+        "idle_appearance_review", "recovery_facing_review", "recovery_pose_review", "defeat_pose_review",
+        "head_identity_review", "head_exposure_change", "silhouette_edge_review",
+        "scale_pumping", "loop_seam_pop",
         "empty_foreground",
         "static_animation",
         "insufficient_action_motion",
@@ -1372,6 +1544,9 @@ def analyze_animation_qa(sheet_path: Path, anim_json: dict[str, Any]) -> dict[st
         "qa_advisory": _build_advisory(qa_grade, flags),
         "qa_flags": flags,
         "qa_metrics": {
+            "articulation_review": articulation,
+            "walk_silhouette": silhouette,
+            "head_review": head_review,
             "frame_count": n_frames,
             "loop": is_loop,
             "loop_seam_diff": loop_seam_diff,
@@ -1413,6 +1588,26 @@ def _grid_fallback(name: str, sheet_path: Path, asset: dict[str, Any]) -> dict[s
     }
 
 
+def _qa_input_signature(paths, metadata=None):
+    signatures = []
+    for path in paths:
+        if path is None:
+            signatures.append(None)
+            continue
+        path = Path(path)
+        try:
+            st = path.stat()
+            signatures.append([str(path.resolve()), st.st_size, st.st_mtime_ns, st.st_ctime_ns])
+        except OSError:
+            signatures.append([str(path.resolve()), 'missing'])
+    return hashlib.sha256(json.dumps([signatures, metadata], sort_keys=True).encode()).hexdigest()
+
+
+def _head_board_signature(job_dir, qa):
+    name = ((qa.get('qa_metrics') or {}).get('head_review') or {}).get('review_file')
+    return _qa_input_signature([job_dir / Path(name).name]) if name else None
+
+
 def run_job_qa_sync(
     job_dir: Path,
     assets: list[dict[str, Any]],
@@ -1436,6 +1631,7 @@ def run_job_qa_sync(
     manifest_max_palette = 48
     manifest_asset_category = ""
     m_path = job_dir / "manifest.json"
+    m_data = {}
     if m_path.is_file():
         try:
             m_data = json.loads(m_path.read_text(encoding="utf-8"))
@@ -1447,19 +1643,23 @@ def run_job_qa_sync(
             manifest_pixel_art = px_grid > 0 or ("pixel" in prof_low)
             raw_px_colors = defaults.get("pixelColors")
             prof_cat = str(defaults.get("assetCategory") or "").strip().lower()
-            if prof_raw and (raw_px_colors is None or not prof_cat):
+            p_json = defaults.get('profileSnapshot')
+            if not isinstance(p_json, dict) and prof_raw and (raw_px_colors is None or not prof_cat):
                 p_cand = Path(prof_raw)
+                if not p_cand.is_absolute():
+                    p_cand = job_dir / p_cand
                 if not p_cand.is_file():
                     p_cand = Path(__file__).resolve().parent.parent / "profiles" / p_cand.name
                 if p_cand.is_file():
                     try:
                         p_json = json.loads(p_cand.read_text(encoding="utf-8"))
-                        if raw_px_colors is None and p_json.get("pixelColors") is not None:
-                            raw_px_colors = p_json.get("pixelColors")
-                        if not prof_cat and p_json.get("assetCategory"):
-                            prof_cat = str(p_json.get("assetCategory") or "").strip().lower()
                     except Exception:
                         pass
+            if isinstance(p_json, dict):
+                if raw_px_colors is None:
+                    raw_px_colors = p_json.get('pixelColors')
+                if not prof_cat:
+                    prof_cat = str(p_json.get('assetCategory') or '').strip().lower()
             manifest_max_palette = max(8, min(256, int(raw_px_colors if raw_px_colors is not None else 48)))
             if not prof_cat and str(defaults.get("cutout") or "").strip().lower() == "none":
                 if "backdrop" in prof_low or "stage" in prof_low:
@@ -1493,6 +1693,7 @@ def run_job_qa_sync(
             is_pixel_still = manifest_pixel_art or ("_pixel" in target.name.lower())
             pk = infer_pose_kind(str(asset.get("name") or ""))
             eff_cat = str(asset.get("asset_category") or manifest_asset_category or "").strip().lower()
+            inputs = _qa_input_signature([ref_hero_path], [m_data, manifest_max_palette, eff_cat, manifest_anchor])
             if (
                 not force
                 and isinstance(prev, dict)
@@ -1500,6 +1701,7 @@ def run_job_qa_sync(
                 and prev.get("_mtime_ns") == mtime_ns
                 and ("_size" not in prev or prev.get("_size") == fsize)
                 and prev.get("_ref_hero", "") == ref_key
+                and prev.get('_inputs') == inputs
                 and not (enable_vlm and not prev.get("vlm_semantic"))
                 and not (is_pixel_still and (prev.get("qa_metrics") or {}).get("pixel_qa") is None)
             ):
@@ -1540,6 +1742,7 @@ def run_job_qa_sync(
                 qa["_mtime_ns"] = mtime_ns
                 qa["_size"] = fsize
                 qa["_ref_hero"] = ref_key
+                qa['_inputs'] = inputs
                 results[aid] = qa
             if pk in _DYNAMIC_POSE_KINDS:
                 still_siblings.append((aid, target, pk))
@@ -1552,24 +1755,47 @@ def run_job_qa_sync(
             mtime_ns = st.st_mtime_ns
             fsize = st.st_size
             prev = cached_assets.get(aid)
+            anim_json_p = job_dir / f"{name}_animation.json"
+            anim_json = (json.loads(anim_json_p.read_text(encoding='utf-8')) if anim_json_p.is_file()
+                         else _grid_fallback(name, sheet_p, asset))
+            focus_path = job_dir / f'{name}_qa_focus.json'
+            if focus_path.is_file():
+                try:
+                    focus_data = json.loads(focus_path.read_text(encoding='utf-8'))
+                    anim_json.update({key: focus_data[key] for key in ('face_focus', 'facing', 'motionContract') if key in focus_data})
+                except (OSError, ValueError, TypeError):
+                    pass
+            animation_ref = ref_hero_path
+            for source in m_data.get('animations', []):
+                if source.get('name') == name and source.get('start'):
+                    if source.get('bodyType'):
+                        anim_json['bodyType'] = source['bodyType']
+                        anim_json['recoverFacing'] = bool(source.get('recoverFacing'))
+                        if source.get('action'):
+                            anim_json['action'] = source['action']
+                    candidate = Path(source['start'])
+                    candidate = (candidate if candidate.is_absolute() else job_dir / candidate).resolve()
+                    if candidate.is_relative_to(job_dir.parent.resolve()) and candidate.is_file():
+                        animation_ref = candidate
+                    break
+            inputs = _qa_input_signature([animation_ref], [anim_json, "walk-silhouette-v1"])
             if (
                 not force
                 and isinstance(prev, dict)
                 and prev.get("_qa_ver") == QA_FORMAT_VERSION
                 and prev.get("_mtime_ns") == mtime_ns
                 and ("_size" not in prev or prev.get("_size") == fsize)
+                and prev.get('_inputs') == inputs
+                and prev.get('_board') == _head_board_signature(job_dir, prev)
             ):
                 results[aid] = prev
             else:
-                anim_json_p = job_dir / f"{name}_animation.json"
-                if anim_json_p.is_file():
-                    anim_json = json.loads(anim_json_p.read_text(encoding="utf-8"))
-                else:
-                    anim_json = _grid_fallback(name, sheet_p, asset)
-                qa = analyze_animation_qa(sheet_p, anim_json)
+                qa = analyze_animation_qa(sheet_p, anim_json, ref_png_path=animation_ref)
                 qa["_qa_ver"] = QA_FORMAT_VERSION
                 qa["_mtime_ns"] = mtime_ns
                 qa["_size"] = fsize
+                qa['_inputs'] = inputs
+                qa['_board'] = _head_board_signature(job_dir, qa)
                 results[aid] = qa
 
     if len(still_siblings) >= 2:

@@ -214,6 +214,26 @@ def _get_cached_rgb(path: Path, raw_cache: dict[Path, Image.Image] | None) -> Im
     return rgb
 
 
+def _keep_walk_endpoint(files: list[Path], raw_cache: dict[Path, Image.Image]) -> bool:
+    """Prefer the final decoded pose only if it meaningfully improves a closed stride.
+
+    First/last conditioning does not guarantee identical output. Compare small
+    previews relative to each frame's matte so background exposure cannot
+    masquerade as a step. Leave genuine duplicate endpoints out of the loop.
+    """
+    def preview(path: Path) -> np.ndarray:
+        rgb = _get_cached_rgb(path, raw_cache).resize((96, 96), Image.Resampling.BOX)
+        pixels = np.asarray(rgb, dtype=np.float32)
+        border = np.concatenate((pixels[0], pixels[-1], pixels[:, 0], pixels[:, -1]))
+        return pixels - np.median(border, axis=0)
+
+    start, previous, last = (preview(files[i]) for i in (0, -2, -1))
+    before = float(np.abs(previous - start).mean())
+    after = float(np.abs(last - start).mean())
+    # A tiny residual often comes from compression of the same pose.
+    return 0.5 < after < 0.85 * before
+
+
 def _trim_static_raw_frames(
     files: list[Path],
     min_keep: int = 8,
@@ -307,7 +327,7 @@ def _measure_core_body_and_foot(im: Image.Image) -> tuple[int, int, float]:
     return max(1, ys_all_max - int(ys.min()) + 1), int(np.percentile(ys, 98.5)), float(xs.mean())
 
 
-def _temporal_clean_rgba_frames(rgba_frames: list[Image.Image]) -> list[Image.Image]:
+def _temporal_clean_rgba_frames(rgba_frames: list[Image.Image], *, shadows_only: bool = False) -> list[Image.Image]:
     """Strip dark cast-shadow puddles under ankle baseline and temporally stabilize fringe alpha."""
     if len(rgba_frames) < 3:
         return rgba_frames
@@ -344,6 +364,8 @@ def _temporal_clean_rgba_frames(rgba_frames: list[Image.Image]) -> list[Image.Im
                         continue
                     arrs[i][comp] = 0
 
+    if shadows_only:
+        return [Image.fromarray(a, "RGBA") for a in arrs]
     alphas = np.stack([a[:, :, 3] for a in arrs], axis=0)
     out_ims: list[Image.Image] = []
     n = len(arrs)
@@ -444,6 +466,72 @@ def _close_cyclic_loop_seam(
     return out
 
 
+def _fit_horizontal_anchor(proposed: int, width: int, cell: int, margin: int) -> int:
+    """Keep one horizontal anchor for the whole clip, including asymmetric silhouettes."""
+    if width >= cell:
+        return (cell - width) // 2
+    inset = min(max(0, margin), (cell - width) // 2)
+    return max(inset, min(cell - width - inset, proposed))
+
+
+def _fit_canonical_canvas(scale, width, height, cell, foot, above_foot, *, fixed_scale, fixed_foot):
+    """Fit the entire clip once, allowing for a raised wing or a later landing."""
+    if not fixed_scale:
+        scale = min(scale, max(1, cell - 2) / max(width, height))
+        if fixed_foot:
+            if above_foot > 0 and foot > 1:
+                scale = min(scale, (foot - 1) / above_foot)
+            if height > above_foot and cell - foot > 1:
+                scale = min(scale, (cell - foot - 1) / (height - above_foot))
+    origin = round(foot - above_foot * scale)
+    if not fixed_foot:
+        # Retain the preferred baseline until a pose needs the extra room.
+        offset = _fit_horizontal_anchor(origin, round(height * scale), cell, 1)
+        foot += offset - origin
+    return scale, foot
+
+
+def _steady_walk_floor(cells, grid, loop):
+    """Remove small ground-plane errors by whole pixels only. Never wrap a cell."""
+    size = cells[0].height
+    if grid and size % grid:
+        return cells, []
+    step = size // grid if grid else 1
+    boxes = []
+    for cell in cells:
+        box = cell.getchannel("A").point(lambda a: 255 if a > 24 else 0).getbbox()
+        if not box:
+            return cells, []
+        boxes.append(box)
+    floor = [b[3] for b in boxes]
+    # Large changes may be intentional lifts, gaps in the matte or perspective.
+    if max(floor) - min(floor) > size * 0.025:
+        return cells, []
+    target = sorted(floor)[len(floor) // 2]
+    shifts = [target - y for y in floor]
+    if not any(shifts) or any(d % step for d in shifts):
+        return cells, []
+    if loop and shifts[0] != shifts[-1]:
+        # Matching poses can differ by one faint pixel at the hoof. Translating
+        # one endpoint alone would move the entire torso at the loop join.
+        common = min((shifts[0], shifts[-1]), key=abs)
+        shifts[0] = shifts[-1] = common
+        if not any(shifts):
+            return cells, []
+    result = []
+    for cell, dy in zip(cells, shifts):
+        if not dy:
+            result.append(cell)
+            continue
+        top, bottom = cell.getbbox()[1::2]
+        if top + dy < 0 or bottom + dy > size:
+            return cells, []
+        moved = Image.new("RGBA", cell.size)
+        moved.paste(cell, (0, dy))
+        result.append(moved)
+    return result, shifts
+
+
 def pack_animation(
     frames_dir: Path,
     out_dir: Path,
@@ -475,6 +563,9 @@ def pack_animation(
     atlas_padding: int = 2,
     power_of_two: bool = False,
     clean_stray_islands: str | bool = "auto",
+    closed_walk_chain: bool = False,
+    action: str = "",
+    body_type: str = "",
 ) -> dict:
     clean_mode = normalize_island_cleanup_mode(clean_stray_islands)
     raw_files = sorted([p for p in frames_dir.iterdir() if p.is_file() and p.suffix.lower() in (".png", ".jpg", ".jpeg")])
@@ -504,7 +595,10 @@ def pack_animation(
             else:
                 unique_files = select_evenly(work_files, target_frames) if len(work_files) > target_frames else work_files
         else:
-            kept = work_files[:-1] if (loop and len(work_files) >= 3) else work_files
+            drop_endpoint = loop and len(work_files) >= 3
+            if drop_endpoint and closed_walk_chain and len(work_files) > target_frames:
+                drop_endpoint = not _keep_walk_endpoint(work_files, raw_cache)
+            kept = work_files[:-1] if drop_endpoint else work_files
             unique_files = select_evenly(kept, target_frames) if len(kept) > target_frames else kept
 
         session = session if session is not None else (create_session(model_path) if cutout == "birefnet" else None)
@@ -564,7 +658,9 @@ def pack_animation(
                 if cutout == "black":
                     alpha_arr = _black_flood_alpha(rgb_in)
                 else:
-                    alpha_arr = np.full((rgb_in.height, rgb_in.width), 255, dtype=np.uint8)
+                    # No generated matte. Preserve transparency on authored frames.
+                    with Image.open(fpath) as original:
+                        alpha_arr = np.array(original.convert("RGBA").getchannel("A"), dtype=np.uint8)
 
                 ys, xs = np.where(alpha_arr > 24)
                 if not len(xs):
@@ -583,6 +679,10 @@ def pack_animation(
 
     if cutout == "birefnet" and len(rgba_unique) >= 3:
         rgba_unique = _temporal_clean_rgba_frames(rgba_unique)
+    elif (cutout == "none" and canonical_scale and clean_mode != "off"
+          and any(frame.getextrema()[3][0] == 0 for frame in rgba_unique)):
+        # A detached ground shadow should not move the whole clip upwards.
+        rgba_unique = _temporal_clean_rgba_frames(rgba_unique, shadows_only=True)
 
     # Snapshot pre-island-removal RGBA frames BEFORE any island removal pass runs!
     rgba_uncleaned_base: list[Image.Image] = [im.copy() for im in rgba_unique]
@@ -660,10 +760,15 @@ def pack_animation(
         if use_canonical:
             ref_core_h, ref_foot_y, ref_cx = _measure_core_body_and_foot(rgba_unique[0])
             scale_src = float(fixed_scale * (pixel_art_grid / float(cell_size))) if fixed_scale is not None else ((work_span * 0.66) / float(max(1, ref_core_h)))
+            dest_foot = int(round(fixed_foot_y * (pixel_art_grid / float(cell_size)))) if fixed_foot_y is not None else (pixel_art_grid - grid_margin)
+            scale_src, dest_foot = _fit_canonical_canvas(
+                scale_src, union_w, union_h, pixel_art_grid, dest_foot, ref_foot_y - u_y0,
+                fixed_scale=fixed_scale is not None, fixed_foot=fixed_foot_y is not None,
+            )
             tw = max(1, int(round(union_w * scale_src)))
             th = max(1, int(round(union_h * scale_src)))
-            dest_foot = int(round(fixed_foot_y * (pixel_art_grid / float(cell_size)))) if fixed_foot_y is not None else (pixel_art_grid - grid_margin)
             ox_g = int(round(pixel_art_grid * 0.5 - (ref_cx - u_x0) * scale_src))
+            ox_g = _fit_horizontal_anchor(ox_g, tw, pixel_art_grid, grid_margin)
             oy_g = int(round(dest_foot - (ref_foot_y - u_y0) * scale_src))
             canonical_scale_used = float(scale_src * (cell_size / float(pixel_art_grid)))
             canonical_foot_y_used = int(round(dest_foot * (cell_size / float(pixel_art_grid))))
@@ -739,10 +844,15 @@ def pack_animation(
                 except Exception:
                     pass
             scale = float(fixed_scale) if fixed_scale is not None else (target_body_h / float(max(1, ref_core_h)))
+            dest_foot = int(fixed_foot_y) if fixed_foot_y is not None else (cell_size - pad_margin)
+            scale, dest_foot = _fit_canonical_canvas(
+                scale, union_w, union_h, cell_size, dest_foot, ref_foot_y - u_y0,
+                fixed_scale=fixed_scale is not None, fixed_foot=fixed_foot_y is not None,
+            )
             tw = max(1, int(round(union_w * scale)))
             th = max(1, int(round(union_h * scale)))
-            dest_foot = int(fixed_foot_y) if fixed_foot_y is not None else (cell_size - pad_margin)
             ox = int(round(cell_size * 0.5 - (ref_cx - u_x0) * scale))
+            ox = _fit_horizontal_anchor(ox, tw, cell_size, pad_margin)
             oy = int(round(dest_foot - (ref_foot_y - u_y0) * scale))
             canonical_scale_used = float(scale)
             canonical_foot_y_used = int(dest_foot)
@@ -810,6 +920,12 @@ def pack_animation(
         cell_frames = _close_cyclic_loop_seam(cell_frames, blend_frames=2, pixel_art_grid=pixel_art_grid)
         if total_pixels_removed > 0:
             raw_cell_frames = _close_cyclic_loop_seam(raw_cell_frames, blend_frames=2, pixel_art_grid=pixel_art_grid)
+
+    floor_shifts = []
+    if (action in ("walk", "walk_cycle") and body_type in ("humanoid", "quadruped", "multi_legged")
+            and anchor == "bottom-center" and use_canonical and fixed_foot_y is None
+            and fixed_scale is None and len(cell_frames) >= 4):
+        cell_frames, floor_shifts = _steady_walk_floor(cell_frames, pixel_art_grid, loop)
 
     n_frames = len(cell_frames)
     cols = max(1, min(cols, n_frames))
@@ -955,6 +1071,9 @@ def pack_animation(
         "fps": fps,
         "loop": bool(loop or pingpong),
         "anchor": anchor,
+        **({"action": action} if action else {}),
+        **({"bodyType": body_type} if body_type and body_type != "auto" else {}),
+        **({"floorOffsetsY": floor_shifts} if floor_shifts else {}),
         "unionBbox": [u_x0, u_y0, u_x1, u_y1],
         **({"uncleanedSpriteSheet": uncleaned_sheet_path.name} if total_pixels_removed > 0 else {}),
         "alphaIslandCleanup": {

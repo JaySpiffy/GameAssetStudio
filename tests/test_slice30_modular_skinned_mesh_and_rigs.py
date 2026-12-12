@@ -246,6 +246,110 @@ def test_godot4_skeleton2d_polygon2d_scale_easing_and_z_overrides(tmp_path: Path
     assert "func set_direction(dir: String)" in gd_txt
 
 
+@pytest.mark.parametrize("rig_id", ["humanoid_standard", "humanoid_15bone_ik"])
+def test_starter_hood_shows_face_and_tunic_reaches_head_and_legs(tmp_path: Path, rig_id: str) -> None:
+    mod, rigs = tmp_path / "mod", tmp_path / "rigs"
+    mod.mkdir()
+    rigs.mkdir()
+    hero = modular_character.create_modular_character(
+        mod, rigs, name="Hooded Walker", rig_id=rig_id, cell_size=128, render_default_clips=False,
+    )
+    cid = hero["id"]
+    hero = modular_character.update_modular_character(
+        mod, char_id=cid,
+        slot_equip={"cape_back": "none", "weapon": "none", "shield": "none", "helmet": "ranger_hood"},
+    )
+    rig = animation_rig.get_rig(rigs, rig_id)
+    for index in range(12):
+        image = modular_character.render_modular_frame(
+            mod / cid, hero, rig, action="walk", t=index / 12, cell_size=128, pixel_crisp=True,
+        )
+        pixels = np.asarray(image)
+        # Check without a cape that could hide an empty band between parts.
+        rows = np.flatnonzero(pixels[:, :, 3].any(axis=1))
+        assert np.all(np.diff(rows) == 1)
+        face = np.all(pixels[:50, :, :3] == [228, 186, 150], axis=2)
+        assert face.sum() >= 10
+
+
+@pytest.mark.parametrize("rig_id", ["humanoid_standard", "humanoid_15bone_ik"])
+def test_starter_facing_foot_contact_and_pose_edits(tmp_path: Path, rig_id: str) -> None:
+    mod, rigs = tmp_path / "mod", tmp_path / "rigs"
+    mod.mkdir()
+    rigs.mkdir()
+    hero = modular_character.create_modular_character(
+        mod, rigs, name="Tracker", rig_id=rig_id, cell_size=128, render_default_clips=False,
+    )
+    cid = hero["id"]
+    hero = modular_character.update_modular_character(
+        mod, char_id=cid, slot_equip={"weapon": "none", "shield": "none", "helmet": "ranger_hood"},
+    )
+    rig = animation_rig.get_rig(rigs, rig_id)
+    cache = {}
+
+    def frame(direction, phase=0.0, action="walk"):
+        return modular_character.render_modular_frame(
+            mod / cid, hero, rig, action=action, t=phase, direction=direction,
+            cell_size=128, pixel_crisp=True, _part_cache=cache,
+        )
+
+    directions = ("e", "se", "s", "sw", "w", "nw", "n", "ne")
+    for action in ("walk", "idle"):
+        assert len({frame(d, action=action).tobytes() for d in directions}) == 8
+    for direction in directions:
+        frames = [frame(direction, i / 12) for i in range(12)]
+        assert len({im.tobytes() for im in frames}) == 12
+        for im in frames:
+            x0, y0, x1, y1 = im.getbbox()
+            assert x0 > 0 and x1 < im.width and y0 > 0
+            assert y1 == round(im.height * 0.86)
+        assert frame(direction, 1.0).tobytes() == frames[0].tobytes()
+
+    # A head key must move both the head and its clothing, including in mirrored views.
+    before = [frame(d, action="idle").crop((0, 0, 128, 32)) for d in ("e", "w")]
+    hero["dopesheet_overrides"] = {"clips": {"idle": {"keyframes": {"head": {"0": {"dx": 0.125}}}}}}
+    for d, start, shift in zip(("e", "w"), before, (16, -16)):
+        after = frame(d, action="idle").crop((0, 0, 128, 32))
+        assert after.getbbox()[0] == start.getbbox()[0] + shift
+
+
+def test_godot_outfit_swap_retains_part_placement_and_visibility(tmp_path: Path) -> None:
+    import base64
+    import io
+
+    mod, rigs, packs = (tmp_path / key for key in ("mod", "rigs", "packs"))
+    for folder in (mod, rigs, packs):
+        folder.mkdir()
+    hero = modular_character.create_modular_character(
+        mod, rigs, name="Outfit Swap", char_id="outfit_swap", rig_id="humanoid_15bone_ik",
+        cell_size=128, render_default_clips=False,
+    )
+    cid = hero["id"]
+    modular_character.update_modular_character(
+        mod, char_id=cid, save_loadout_as="plain", slot_visibility={"cape_back": False},
+    )
+    modular_character.update_modular_character(mod, char_id=cid, slot_equip={"helmet": "none"})
+    for name, height, scale, x in (("blue", 20, 1.5, 0.125), ("red", 40, 0.5, -0.125)):
+        modular_character.update_modular_character(mod, char_id=cid, save_loadout_as=name)
+        buf = io.BytesIO()
+        Image.new("RGBA", (40, height), name).save(buf, "PNG")
+        modular_character.add_slot_variant(
+            mod, {}, char_id=cid, slot="helmet", variant_id=name, scale=scale,
+            offset_x=x, offset_y=-0.0625, png_b64=base64.b64encode(buf.getvalue()).decode(),
+        )
+    result = modular_character_exporters.export_modular_character_pack(
+        mod, rigs, packs, cid, target_engine="godot4",
+    )
+    with zipfile.ZipFile(packs / f"{result['pack_id']}.zip") as zf:
+        gd = zf.read("scenes/modular_rig.gd").decode()
+    textures = json.JSONDecoder().raw_decode(gd.split("const LOADOUT_TEXTURES: Dictionary = ")[1])[0]
+    transforms = json.JSONDecoder().raw_decode(gd.split("const PART_TRANSFORMS: Dictionary = ")[1])[0]
+    assert "helmet" not in textures["plain"]
+    assert "cape_back" not in textures["blue"]
+    assert transforms[textures["blue"]["helmet"]] == pytest.approx([16, -8, 0, -4.4, 0.75])
+    assert transforms[textures["red"]["helmet"]] == pytest.approx([-16, -8, 0, -8.8, 0.25])
+
+
 def test_unity_modular_rig_parts_meta_and_prefab_importer(tmp_path: Path) -> None:
     mod_root = tmp_path / "mod"
     rigs_root = tmp_path / "rigs"

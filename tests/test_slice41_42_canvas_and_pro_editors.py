@@ -15,16 +15,16 @@ def test_slice41_and_42_assets_and_html_containers() -> None:
     html = (UI_DIR / "index.html").read_text(encoding="utf-8")
 
     for asset in (
-        "tokens.css?v=slice",
-        "layout.css?v=slice",
-        "components.css?v=slice",
-        "app_core.js?v=slice",
-        "app_studios.js?v=slice",
-        "app_workbench.js?v=slice",
-        "app_canvas_stages.js?v=slice",
-        "app_pro_editors.js?v=slice",
+        "tokens.css?v=",
+        "layout.css?v=",
+        "components.css?v=",
+        "app_core.js?v=",
+        "app_studios.js?v=",
+        "app_workbench.js?v=",
+        "app_canvas_stages.js?v=",
+        "app_pro_editors.js?v=",
     ):
-        assert re.search(rf"{re.escape(asset)}\d+", html), f"Missing versioned asset: {asset}"
+        assert re.search(rf"{re.escape(asset)}(?:slice)?\d+", html), f"Missing versioned asset: {asset}"
 
     required_ids = (
         # Topbar Command Palette trigger & modal

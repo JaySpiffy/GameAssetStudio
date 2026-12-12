@@ -886,6 +886,7 @@ def test_end_to_end_chained_h3_segments_custom_vhs_and_godot4_export(
             return vhs_mp4_b
         raise FileNotFoundError(fn)
 
+    monkeypatch.setattr(video_workflow_adapters, "require_h3_acceptance", lambda root: None)
     monkeypatch.setattr(studio_cli, "http_json", _mock_http_json)
     monkeypatch.setattr(studio_cli, "upload_image", _mock_upload)
     monkeypatch.setattr(video_workflow_adapters, "_http_get_json", lambda url, timeout=6.0: _mock_http_json(url))
@@ -1040,7 +1041,7 @@ async def test_http_video_workflows_api_wav_streaming_and_mcp_126_tool_parity(
         r_wav = await client.get(anim_asset["synced_audio_url"])
         assert r_wav.status == 200 and (await r_wav.read())[:4] == b"RIFF"
 
-    assert len(mcp_server.TOOLS) == 126
+    assert len(mcp_server.TOOLS) >= 126
     anim_tool = next(t for t in mcp_server.TOOLS if t["name"] == "animate_sprite")
     batch_anim_tool = next(t for t in mcp_server.TOOLS if t["name"] == "batch_animate_sprites")
     assert "source_fps" in anim_tool["inputSchema"]["properties"]
@@ -1097,6 +1098,7 @@ def test_custom_workflow_30fps_video_png_sequence_and_vfr_timestamps_sync(
         "output": [],
     }
 
+    # The custom graph uses H3 nodes and weights, so opt in explicitly.
     vid_workflow = {
         "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "minimax_h3_fl2va_pruned_int8_convrot.safetensors", "weight_dtype": "default"}},
         "2": {"class_type": "CLIPLoader", "inputs": {"clip_name": "qwen3vl_32b_minimax_h3_int8_convrot.safetensors", "type": "minimax"}},
@@ -1162,6 +1164,7 @@ def test_custom_workflow_30fps_video_png_sequence_and_vfr_timestamps_sync(
         raise FileNotFoundError(fn)
 
     monkeypatch.setattr(studio_cli, "http_json", _mock_http_json)
+    monkeypatch.setattr(video_workflow_adapters, "require_h3_acceptance", lambda root: None)
     monkeypatch.setattr(studio_cli, "upload_image", lambda base_url, image_path, upload_name: "up_30.png")
     monkeypatch.setattr(video_workflow_adapters, "_http_get_json", lambda url, timeout=6.0: _mock_http_json(url))
     monkeypatch.setattr(video_workflow_adapters, "_comfy_view_bytes", _mock_view)
@@ -1190,7 +1193,7 @@ def test_custom_workflow_30fps_video_png_sequence_and_vfr_timestamps_sync(
                     "fps": 30,
                     "loop": False,
                     "pingpong": False,
-                    "videoBackend": "custom_workflow",
+                    "videoBackend": "minimax_h3",
                     "customWorkflow": vid_workflow,
                     "syncAudio": True,
                 },
@@ -1203,7 +1206,7 @@ def test_custom_workflow_30fps_video_png_sequence_and_vfr_timestamps_sync(
                     "fps": 15,
                     "loop": False,
                     "pingpong": False,
-                    "videoBackend": "custom_workflow",
+                    "videoBackend": "minimax_h3",
                     "customWorkflow": vid_workflow,
                     "syncAudio": True,
                 },
@@ -1216,7 +1219,7 @@ def test_custom_workflow_30fps_video_png_sequence_and_vfr_timestamps_sync(
                     "fps": 10,
                     "loop": False,
                     "pingpong": False,
-                    "videoBackend": "custom_workflow",
+                    "videoBackend": "minimax_h3",
                     "customWorkflow": vid_workflow,
                     "syncAudio": True,
                 },
@@ -1261,7 +1264,7 @@ def test_custom_workflow_30fps_video_png_sequence_and_vfr_timestamps_sync(
                 "fps": 30,
                 "loop": False,
                 "pingpong": False,
-                "videoBackend": "custom_workflow",
+                "videoBackend": "minimax_h3",
                 "customWorkflow": png_workflow,
                 "syncAudio": True,
             }],
@@ -1286,7 +1289,7 @@ def test_custom_workflow_30fps_video_png_sequence_and_vfr_timestamps_sync(
                 "sourceFps": 30,
                 "loop": False,
                 "pingpong": False,
-                "videoBackend": "custom_workflow",
+                "videoBackend": "minimax_h3",
                 "customWorkflow": png_workflow,
                 "syncAudio": True,
             }],
@@ -1368,6 +1371,48 @@ async def test_h3_single_input_auto_fl2va_loop_flag_and_cell_stray_island_cleanu
     monkeypatch.setattr(state, "enqueue_batch_job", _capture_enqueue)
     app = ui_server.build_app(state)
     async with TestClient(TestServer(app)) as client:
+        payload = dict(sourceJobId=src_jid, sourceFile="hero_rgba.png", preset="attack",
+                       prompt="leap", videoBackend="h3", accepted=True)
+        terms = (await (await client.get("/api/video_workflows?probe=0")).json())["h3_terms"]
+        assert not terms["accepted"]
+        for suffix, body in [("", payload), ("/batch", {"items": [payload]}),
+                             ("/batch", {"video_backend": "minimax", "items": [
+                                 {k: v for k, v in payload.items() if k != "videoBackend"}]})]:
+            denied = await client.post("/api/run/animate" + suffix, json=body)
+            assert denied.status == 403, await denied.text()
+        # A custom graph still requires the human receipt, even if it was saved
+        # under a neutral name or wrapped in an exported ComfyUI request.
+        custom = {"1": {"class_type": "MiniMaxH3ReferenceToVideo", "inputs": {}},
+                  "2": {"class_type": "SaveImage", "inputs": {"images": ["1", 0]}}}
+        video_workflow_adapters.save_custom_workflow("ocean", custom, output_root=out_root)
+        disguised = dict(payload, videoBackend="custom_workflow", videoWorkflowId="ocean")
+        for body in (disguised, dict(payload, videoBackend="custom_workflow",
+                                     customWorkflow={"api_prompt": custom})):
+            for suffix, request in (("", body), ("/batch", {"items": [body]})):
+                denied = await client.post("/api/run/animate" + suffix, json=request)
+                assert denied.status == 403, await denied.text()
+                assert video_workflow_adapters.H3_NOTICE in await denied.text()
+        assert not captured_manifests
+        approval = dict(terms=terms["id"], accepted=True, authorised=True)
+        endpoint = "/api/h3/accept"
+        assert (await client.post(endpoint, json=approval)).status == 403
+        page = await client.get("/")
+        browser = {"Cookie": page.cookies[ui_server.HUMAN_SESSION_COOKIE].OutputString().split(";")[0],
+                   "Sec-Fetch-Site": "same-origin", "Origin": str(page.url.origin())}
+        client.session.cookie_jar.clear()
+        for override in ({"X-Studio-Actor": "mcp_agent"}, {"Origin": "https://example.invalid"},
+                         {"Sec-Fetch-Site": "cross-site"}, {"Cookie": ""}):
+            assert (await client.post(endpoint, json=approval, headers={**browser, **override})).status == 403
+        for bad in (dict(terms="old"), dict(accepted="true"), dict(authorised=False)):
+            assert (await client.post(endpoint, headers=browser, json={**approval, **bad})).status == 400
+        assert not video_workflow_adapters.h3_accepted(out_root)
+        assert (await client.post(endpoint, headers=browser, json=approval)).status == 200
+        assert video_workflow_adapters.h3_accepted(out_root)
+        assert (await (await client.get("/api/video_workflows?probe=0")).json())["h3_terms"]["accepted"]
+        # A recorded acceptance never silently opts a custom job into H3.
+        denied = await client.post("/api/run/animate", json=disguised)
+        assert denied.status == 400 and "explicitly" in await denied.text()
+        assert not captured_manifests
         # 1. Single-input `preset="attack"` + `loopMode="forward_loop"` on `minimax_h3` -> auto-anchors `end` (`flf2v`) + `loop=True`!
         r1 = await client.post(
             "/api/run/animate",
@@ -1382,6 +1427,7 @@ async def test_h3_single_input_auto_fl2va_loop_flag_and_cell_stray_island_cleanu
         )
         assert r1.status == 200
         anim1 = captured_manifests[-1]["animations"][0]
+        assert anim1["modelNotice"] == video_workflow_adapters.H3_NOTICE
         assert anim1["animMode"] == "flf2v"
         assert anim1["end"] == str(src_dir / "hero_rgba.png")
         assert anim1["loop"] is True
@@ -1598,4 +1644,69 @@ async def test_h3_single_input_auto_fl2va_loop_flag_and_cell_stray_island_cleanu
         assert r_bad_clean.status == 400
 
 
+@pytest.mark.parametrize("node", ["MiniMaxH3ImageToVideo", "MiniMaxH3ReferenceToVideo"])
+@pytest.mark.parametrize("kind", ["inline", "prompt", "api_prompt", "saved"])
+def test_worker_rejects_custom_h3_before_submission(tmp_path, monkeypatch, node, kind):
+    v = video_workflow_adapters
+    monkeypatch.setattr(v, "STUDIO_ROOT", tmp_path)
+    monkeypatch.setattr(studio_cli, "STUDIO_ROOT", tmp_path)
+    graph = {"1": {"class_type": node, "inputs": {}},
+             "2": {"class_type": "SaveImage", "inputs": {"images": ["1", 0]}}}
+    params = dict(base_url="http://127.0.0.1:9", object_info_override={},
+                  start_uploaded="mock.png", end_uploaded=None, seed=1, width=128, height=128,
+                  prompt_text="hover", negative_text="", frames=22, target_frames=8,
+                  fps=12, steps=6, cfg=1.0, output_prefix="mock", output_root=tmp_path / "jobs")
+    if kind == "saved":
+        v.save_custom_workflow("test_video", graph, output_root=params["output_root"])
+        params["workflow_id"] = "test_video"
+    else:
+        params["custom_workflow"] = graph if kind == "inline" else {kind: graph}
+    with pytest.raises(v.H3AcceptanceRequired) as denial:
+        studio_cli._checked_video_prompt("custom_workflow", **params)
+    assert v.H3_NOTICE in str(denial.value)
+    v.save_h3_acceptance(tmp_path / "output", dict(terms=v.H3_TERMS_ID, accepted=True, authorised=True))
+    with pytest.raises(ValueError, match="explicitly"):
+        studio_cli._checked_video_prompt("custom_workflow", **params)
 
+
+def test_worker_checks_final_graph_and_rechecks_receipt(tmp_path, monkeypatch):
+    v = video_workflow_adapters
+    monkeypatch.setattr(studio_cli, "STUDIO_ROOT", tmp_path)
+    graph = {"1": {"class_type": "SaveImage", "inputs": {}}}
+    monkeypatch.setattr(v, "build_pluggable_video_prompt", lambda *a, **kw: (graph, {}))
+    assert studio_cli._checked_video_prompt("custom_workflow")[1] == {}
+    graph["2"] = {"class_type": "MiniMaxH3SigmaShift", "inputs": {}}
+    for backend in ("custom_workflow", "minimax_h3", "ltx_video"):
+        with pytest.raises(v.H3AcceptanceRequired):
+            studio_cli._checked_video_prompt(backend)
+    v.save_h3_acceptance(tmp_path / "output", dict(terms=v.H3_TERMS_ID, accepted=True, authorised=True))
+    _, meta = studio_cli._checked_video_prompt("minimax_h3")
+    assert meta["modelNotice"] == v.H3_NOTICE and meta["modelLabel"] == "MiniMax H3"
+    (tmp_path / "output" / ".h3-acceptance.json").unlink()
+    with pytest.raises(v.H3AcceptanceRequired):
+        studio_cli._checked_video_prompt("minimax_h3")
+
+
+def test_h3_receipt_is_local_and_versioned(tmp_path, monkeypatch):
+    adapters = video_workflow_adapters
+    adapters.save_h3_acceptance(tmp_path, dict(terms=adapters.H3_TERMS_ID, accepted=True, authorised=True))
+    adapters.require_h3_acceptance(tmp_path)
+    with pytest.raises(ValueError, match="accept"):
+        adapters.require_h3_acceptance(tmp_path / "another")
+    monkeypatch.setattr(adapters, "H3_TERMS_ID", "changed")
+    assert not adapters.h3_accepted(tmp_path)
+    (tmp_path / ".h3-acceptance.json").write_text("corrupt")
+    assert not adapters.h3_accepted(tmp_path)
+
+
+def test_minimax_h3_opt_in_and_terms():
+    from studio_runtime import video_workflow_adapters as adapters
+    assert adapters.normalize_video_backend(None) == "wan2.2"
+    assert adapters.uses_h3({"1": {"class_type": "MiniMaxH3ImageToVideo"}})
+    assert adapters.uses_h3({"1": {"class_type": "UNETLoader", "inputs": {"unet_name": "minimax_h3_video.safetensors"}}})
+    assert not adapters.uses_h3({"1": {"class_type": "CLIPTextEncode", "inputs": {"text": "MiniMax H3"}}})
+    catalog = adapters.list_video_workflows(probe_comfy=False)
+    item = next(row for row in catalog["backends"] if row["backend"] == "minimax_h3")
+    for term in ("MiniMax H3", "Community License", "Acceptable Use Policy", "UK", "EU", "US", "South Korea",
+                 "your own authorisation", "https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE"):
+        assert term in item["license_note"]

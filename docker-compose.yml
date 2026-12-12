@@ -30,15 +30,19 @@ services:
       - ./workflows:/workspace/ComfyUI/user/default/workflows
       - ./studio_runtime:/workspace/studio_runtime
       - ./custom_nodes/studio_batch_nodes:/workspace/ComfyUI/custom_nodes/studio_batch_nodes
-    command: ["python3", "main.py", "--listen", "0.0.0.0", "--port", "8188", "--preview-method", "none", "--fast", "fp8_matrix_mult", "cublas_ops", "--disable-fast-disk", "--reserve-vram", "4.0", "--cache-lru", "1"]
+    # Estimate model residency before load. Dynamic loading on the 16 GB
+    # reference GPU left too little space for image edits and the still decoder.
+    # Keep this separate from the Lite setting. Units are GiB.
+    command: ["python3", "main.py", "--listen", "0.0.0.0", "--port", "8188", "--preview-method", "none", "--fast", "fp8_matrix_mult", "cublas_ops", "--disable-fast-disk", "--disable-dynamic-vram", "--reserve-vram", "${COMFY_STANDARD_RESERVE_VRAM:-7.0}", "--cache-lru", "1"]
 
   studio-ui:
     image: game-asset-studio:cu130-s38
     container_name: game-asset-studio-ui
     restart: unless-stopped
     cpus: "4"
-    mem_limit: 6g
-    memswap_limit: 8g
+    # CPU cutout peaks near 8 GiB in addition to the UI and worker.
+    mem_limit: 12g
+    memswap_limit: 12g
     depends_on:
       - comfyui
     ports:

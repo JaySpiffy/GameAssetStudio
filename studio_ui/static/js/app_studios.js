@@ -1543,7 +1543,7 @@ function renderDirCharEditor() {
 
   state.selectedDirKitId = kit.id;
   titleEl.textContent = kit.name || kit.id;
-  modeBadge.textContent = `${kit.direction_mode} · ${(kit.directions_list || []).length} dirs · ${kit.anim_mode}`;
+  modeBadge.textContent = `${kit.direction_mode} · ${(kit.directions_list || []).length} dirs · ${kit.anim_mode === "fast_procedural" ? "procedural preview: whole-sprite motion" : kit.anim_mode}`;
   statusBadge.textContent = kit.status || "ready";
   const recState = kit.agent_recommendation && kit.agent_recommendation.state;
   revBadge.textContent = `${kit.review_state || "pending"}${recState ? ` · rec:${recState}` : ""}`;
@@ -3585,7 +3585,8 @@ function renderAudioKitEditor() {
     return;
   }
   titleEl.textContent = kit.name || kit.id;
-  document.getElementById("audioEditorEngineBadge").textContent = `${kit.category || "sfx"} · ${kit.engine || "sfx"}`;
+  document.getElementById("audioEditorEngineBadge").title = (kit.fallbacks || []).map(f => `${f.requested_engine} → ${f.actual_engine}: ${f.reason}`).join("\n");
+  document.getElementById("audioEditorEngineBadge").textContent = `${kit.category || "sfx"} · ${kit.engine || "sfx"}${kit.fallback_used ? " · Substitute — review required" : ""}`;
   const licEl = document.getElementById("audioEditorLicenseBadge");
   licEl.textContent = kit.license_tier || "commercial_indie";
   licEl.className = `pill ${kit.license_tier === "non_commercial_research" ? "err" : "teal"}`;
@@ -3693,6 +3694,7 @@ document.getElementById("audioGenerateBtn")?.addEventListener("click", async () 
       }),
     };
   }
+  payload.allow_procedural_fallback = !!document.getElementById("audioFallbackChk")?.checked;
   const r = await fetch(url, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -3854,6 +3856,7 @@ document.getElementById("audioVoGenerateBtn")?.addEventListener("click", async (
         projectId: proj ? proj.id : "",
       };
 
+  payload.allow_procedural_fallback = !!document.getElementById("audioVoFallbackChk")?.checked;
   const r = await fetch("/api/audio_kits/generate_vo", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -3893,6 +3896,7 @@ document.getElementById("audioMusicGenerateBtn")?.addEventListener("click", asyn
     generateGpu: !!document.getElementById("audioMusicUseGpuChk")?.checked,
     projectId: proj ? proj.id : "",
   };
+  payload.allow_procedural_fallback = !!document.getElementById("audioMusicFallbackChk")?.checked;
   const r = await fetch("/api/audio_kits/generate_music", {
     method: "POST",
     headers: { "Content-Type": "application/json" },

@@ -528,15 +528,28 @@ def _upload_png_bytes(base_url: str, png_bytes: bytes, upload_name: str) -> str:
 
 
 def _http_json(url: str, data: dict[str, Any] | None = None, timeout: int = 30) -> dict[str, Any]:
+    if data is not None and url.rstrip('/').endswith('/prompt'):
+        from studio_runtime.execution_policy import gpu_first_enabled, release_host_cutout
+        if gpu_first_enabled():
+            release_host_cutout()
     body = json.dumps(data).encode("utf-8") if data is not None else None
     req = urllib.request.Request(url, data=body, method="POST" if data is not None else "GET")
     if data is not None:
         req.add_header("Content-Type", "application/json")
     with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+        raw = resp.read()
+        # ComfyUI acknowledges POST /free with HTTP 200 and an empty body.
+        # The caller still has to verify that the queued unload has completed.
+        if data is not None and url.rstrip("/").endswith("/free") and not raw.strip():
+            return {}
+        return json.loads(raw.decode("utf-8"))
 
 
 def _free_comfy_memory(base_url: str, unload_models: bool = False) -> None:
+    from studio_runtime.execution_policy import gpu_first_enabled, release_comfy
+    if unload_models and gpu_first_enabled() and os.environ.get('STUDIO_CPU_ONLY') != '1':
+        release_comfy(_http_json, base_url)
+        return
     try:
         _http_json(f"{base_url}/free", data={"unload_models": unload_models, "free_memory": True}, timeout=10)
     except Exception:
@@ -565,7 +578,9 @@ def _release_cached_birefnet() -> None:
     try:
         _birefnet_module().release_cached_session()
     except Exception:
-        pass
+        from studio_runtime.execution_policy import gpu_first_enabled
+        if gpu_first_enabled():
+            raise
 
 
 def _wait_prompt_done(base_url: str, prompt_id: str, timeout_s: int = 240) -> dict[str, Any]:

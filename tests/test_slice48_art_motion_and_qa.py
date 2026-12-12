@@ -285,3 +285,87 @@ def test_honest_qa_calibration_foot_x_slide_action_motion_pose_holes_and_backdro
 
     qa_bd = asset_qa.analyze_still_qa(seam_bad, asset_category="world_backdrop")
     assert "backdrop_horizontal_seam" in qa_bd["qa_flags"]
+
+
+def test_matte_recovers_moving_dark_detail_without_restoring_shadow_or_copying_pose():
+    bg = np.array([27, 30, 36], dtype=np.uint8)
+    rgb = np.broadcast_to(bg, (96, 96, 3)).copy()
+    alpha = np.zeros((96, 96), dtype=np.float32)
+    rgb[20:62, 20:76] = (200, 155, 105)
+    alpha[20:62, 20:76] = 1
+    rgb[62:78, 30:37] = (42, 16, 12)
+    rgb[62:78, 50:57] = (13, 16, 22)  # neutral darkening
+    rgb[62:78, 62:69] = (42, 16, 12)  # unsupported by the adjacent frame
+    rgb[70:78, 40:46] = (42, 16, 12)  # detached
+    neighbor = alpha.copy()
+    neighbor[62:78, 28:35] = 1
+    neighbor[62:78, 50:57] = 1
+    neighbor[70:78, 40:46] = 1
+    frames = [rgb.copy() for _ in range(4)]
+    probs = [neighbor, alpha, alpha, neighbor]
+    _, masks, stats = temporal_matting.refine_sequence_temporal_matting(frames, probs, bg_rgb=bg)
+    for mask in masks[1:3]:
+        assert np.all(mask[63:77, 31:36] > 230)
+        assert not mask[62:, :30].any()
+        assert not mask[62:, 37:].any()
+    assert stats["recovered_dropout_px"] > 0
+    assert not alpha[62:].any()
+    for frame in frames:
+        frame[0] = (120, 90, 80)
+    _, masks, _ = temporal_matting.refine_sequence_temporal_matting(frames, probs, bg_rgb=bg)
+    assert not masks[1][62:].any()
+
+
+def test_solo_walk_rejects_second_figure_and_persistent_source_mismatch(tmp_path):
+    def pose(style):
+        im = Image.new("RGBA", (96, 96))
+        draw = ImageDraw.Draw(im)
+        draw.rectangle((12, 40, 56, 62), fill="green")
+        draw.rectangle((46, 29, 60, 47), fill="green")
+        draw.rectangle((14, 62, 20, 80), fill="green")
+        draw.rectangle((44, 62, 50, 80), fill="green")
+        if style == "second":
+            draw.rectangle((68, 30, 86, 80), fill="blue")
+        elif style == "overlap":
+            draw.rectangle((13, 5, 31, 78), fill="blue")
+        elif style == "spark":
+            draw.rectangle((72, 35, 75, 38), fill="blue")
+        return im
+
+    ref = tmp_path / "source.png"
+    pose("solo").save(ref)
+    def assess(styles):
+        path = tmp_path / "walk_cycle_sheet.png"
+        sheet = Image.new("RGBA", (96 * len(styles), 96))
+        for i, style in enumerate(styles):
+            sheet.paste(pose(style), (96 * i, 0))
+        sheet.save(path)
+        return asset_qa.analyze_animation_qa(path, {
+            "name": "walk_cycle", "frames": [
+                {"x": 96 * i, "y": 0, "w": 96, "h": 96} for i in range(len(styles))
+            ]}, ref)
+
+    second = assess(["solo", "spark", "second", "solo"])
+    assert second["qa_grade"] == "fail"
+    assert "extra_figure_suspected" in second["qa_flags"]
+    assert second["qa_metrics"]["walk_silhouette"]["extra_component_frames"] == [2]
+    overlap = assess(["overlap"] * 6)
+    assert overlap["qa_grade"] == "fail" and "walk_source_shape_mismatch" in overlap["qa_flags"]
+    normal = assess(["solo", "spark", "solo", "solo"])
+    assert not {"extra_figure_suspected", "walk_source_shape_mismatch"}.intersection(normal["qa_flags"])
+
+
+def test_matte_recovery_keeps_pale_outline_and_pixel_grid():
+    bg = np.array([27, 30, 36], dtype=np.uint8)
+    rgb = np.broadcast_to(bg, (96, 96, 3)).copy()
+    rgb[23:76, 19:77] = (16, 19, 25)  # soft neutral ground shadow
+    rgb[25:74, 21:75] = (244, 246, 250)
+    alpha = np.zeros((96, 96), dtype=np.float32)
+    alpha[25:74, 21:75] = 1
+    for grid in (0, 64):
+        frames, masks, stats = temporal_matting.refine_sequence_temporal_matting(
+            [rgb] * 4, [alpha] * 4, bg_rgb=bg, pixel_art_grid=grid,
+        )
+        assert stats["recovered_dropout_px"] == 0
+        assert all(np.array_equal(mask, alpha * 255) for mask in masks)
+        assert all(np.array_equal(frame, rgb) for frame in frames)

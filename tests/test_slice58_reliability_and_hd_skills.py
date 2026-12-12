@@ -79,7 +79,7 @@ def test_mcp_wait_for_job_truthful_terminal_status(monkeypatch: pytest.MonkeyPat
                 }
             if path.startswith("/api/job_assets/"):
                 return {"assets": [], "review_counts": {}, "log_tail": []}
-            if path == "/api/state":
+            if path.split('?')[0] == "/api/state":
                 return {
                     "server_version": "0.58.0",
                     "schema_version": 58,
@@ -195,7 +195,7 @@ def test_scoped_prompt_composition_garments_and_portraits() -> None:
 
 
 def test_all_three_skills_cover_hd_and_pixel_tracks() -> None:
-    studio_skill = (ROOT / "skills" / "game-asset-studio" / "SKILL.md").read_text(encoding="utf-8")
+    studio_skill = (ROOT / "skills" / "game-asset-studio" / "SKILL.md").read_text(encoding="utf-8") + "\n" + "\n".join(p.read_text(encoding="utf-8") for p in ((ROOT / "skills" / "game-asset-studio" / "SKILL.md").parent / "references").glob("*.md"))
     art_skill = (ROOT / "skills" / "2d-game-art-direction" / "SKILL.md").read_text(encoding="utf-8")
     godot_skill = (ROOT / "skills" / "godot4-2d-polish-and-shaders" / "SKILL.md").read_text(encoding="utf-8")
 

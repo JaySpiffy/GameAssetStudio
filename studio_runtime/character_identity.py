@@ -357,6 +357,7 @@ def is_non_humanoid_identity(identity: dict[str, Any] | None, text_hint: str = "
 def _identity_lock_clauses(
     identity: dict[str, Any],
     hero_png_path: Path | None = None,
+    *, non_human: bool | None = None,
 ) -> tuple[str, str]:
     arch = str(identity.get("species_archetype") or "").strip()
     anatomy = _clean_str_list(identity.get("anatomy_traits"))
@@ -366,7 +367,8 @@ def _identity_lock_clauses(
         hero_png_path,
     )
     neg_locks = _clean_str_list(identity.get("negative_locks"))
-    non_human = is_non_humanoid_identity(identity)
+    if non_human is None:
+        non_human = is_non_humanoid_identity(identity)
 
     parts: list[str] = []
     if arch:
@@ -378,7 +380,7 @@ def _identity_lock_clauses(
     if palette:
         parts.append("preserve exact colors and markings: " + ", ".join(palette))
     if non_human:
-        parts.append("strictly preserve exact fur, scales, shell, markings, silhouette traits, and color palette hues of image1")
+        parts.append("preserve the original surface, markings, silhouette traits and color palette of image1")
     else:
         parts.append("strictly preserve exact colors, skin tone, and clothing hues of image1")
     lock_text = ", ".join(parts)
@@ -413,10 +415,10 @@ _ATTACK_ARCHETYPE_PHRASES: dict[str, str] = {
 }
 
 _BEAST_ATTACK_ARCHETYPE_PHRASES: dict[str, str] = {
-    "slash": "ferocious low beast pouncing claw-swipe or fang lunge attack strictly facing right, forepaw/talons swiping forward with all natural limbs grounded or springing naturally",
-    "thrust": "explosive forward creature charge, headbutt, horn-gore, or biting lunge strictly facing right, body stretched low forward in natural creature momentum",
-    "cast_spell": "natural creature elemental breath, crest flare, or energy surge attack strictly facing right, head lifted and natural markings glowing without human tools",
-    "heavy_slam": "rearing creature body slam or heavy paw/tail ground crush lunge strictly facing right, natural beast weight driving forward",
+    "slash": "fast sweeping strike strictly facing right with the original anatomy of image1",
+    "thrust": "rapid forward strike strictly facing right, body stretched low and forward",
+    "cast_spell": "natural creature energy surge attack strictly facing right, head lifted and natural markings glowing without human tools",
+    "heavy_slam": "heavy downward body slam strictly facing right, natural weight driving forward",
 }
 
 
@@ -531,15 +533,17 @@ def build_identity_pose_prompts(
     poses: list[str],
     *,
     attack_archetype: str = "",
+    non_human: bool | None = None,
     hero_png_path: Path | None = None,
 ) -> tuple[dict[str, str], str]:
     """Generate strict anatomy/equipment-locked Character Kit prompts and negative prompt."""
     equip = _clean_str_list(identity.get("equipment") if identity else [])
     explicit_worn = _clean_str_list(identity.get("worn_costume") if identity else [])
     held_equip, worn_equip = _partition_equipment_items(equip, explicit_worn)
-    non_human = is_non_humanoid_identity(identity)
+    if non_human is None:
+        non_human = is_non_humanoid_identity(identity)
     if identity:
-        lock_text, neg_text = _identity_lock_clauses(identity, hero_png_path=hero_png_path)
+        lock_text, neg_text = _identity_lock_clauses(identity, hero_png_path=hero_png_path, non_human=non_human)
     else:
         lock_text = "keeping the exact same head, eyes, horns or crest, armor markings, colors, weapons, and proportions as image1, strictly preserve exact colors, skin tone, and clothing hues of image1"
         neg_text = DEFAULT_MATTE_NEGATIVES
@@ -553,23 +557,28 @@ def build_identity_pose_prompts(
     else:
         attack_motion = _ATTACK_ARCHETYPE_PHRASES.get(arch_key, "Dynamic offensive combat strike lunge pose facing right")
 
+    if non_human and not held_equip and arch_key == "slash":
+        traits = str((identity or {}).get("species_archetype", "")) + " " + " ".join((identity or {}).get("anatomy_traits") or [])
+        if re.search(r"\b(?:claws?|clawed|feline|cat|bobcat|tiger|lion|lynx|panther|leopard)\b", traits, re.I):
+            attack_motion = "forward claw-swipe strictly facing right, preserving the original anatomy"
+
     worn_clause = f"wearing {' and '.join(worn_equip)} cleanly intact" if worn_equip else ""
     held_action = (
         f"actively wielding and keeping {' and '.join(held_equip)} clearly visible in the hands"
         if held_equip
-        else ("" if worn_clause else "forelimbs, jaws, horns, or talons extended forward in action")
+        else ("" if worn_clause else "extend the original silhouette forward, keep the exact anatomy of image1")
     )
     equip_action = ", ".join(p for p in (held_action, worn_clause) if p)
     held_hurt = (
         f"still tightly gripping {' and '.join(held_equip)} despite stumbling"
         if held_equip
-        else ("" if worn_clause else "keeping every horn, limb, wing, armor plate, and tail intact")
+        else ("" if worn_clause else "preserving all original features from image1")
     )
     equip_hurt = ", ".join(p for p in (held_hurt, worn_clause) if p)
     held_ko = (
         f"keeping {' and '.join(held_equip)} intact on body or resting beside hands on the ground"
         if held_equip
-        else ("" if worn_clause else "keeping all ears, tails, shell/scales/fur, horns, wings, and markings intact while collapsed horizontally")
+        else ("" if worn_clause else "keeping the original anatomy intact while collapsed horizontally")
     )
     equip_ko = ", ".join(p for p in (held_ko, worn_clause) if p)
     ko_lock_text = _strip_upright_pose_terms(lock_text)
@@ -590,7 +599,7 @@ def build_identity_pose_prompts(
                 "clear readable silhouette centered with generous margin on uniform solid #1B1E24 dark neutral matte background, zero ground plane, zero cast shadow, zero text"
             ),
             "back": (
-                f"Full-body rear three-quarter creature view facing away from camera showing back, spine/shell/fur markings, and tail(s), zero human body, {lock_text}, "
+                f"Full-body rear three-quarter creature view facing away from camera showing the same creature from behind, zero human body, {lock_text}, "
                 "full body centered with generous margin on uniform solid #1B1E24 dark neutral matte background, zero ground plane, zero cast shadow, zero text"
             ),
             "attack_pose": (
@@ -598,27 +607,27 @@ def build_identity_pose_prompts(
                 "full body centered with generous margin on uniform solid #1B1E24 dark neutral matte background, zero ground plane, zero cast shadow, zero text"
             ),
             "hurt_pose": (
-                f"Side-view 2D game creature hit-stagger recoil reaction pose strictly facing right, single solo creature ONLY, recoiling backward off-balance in impact shock with natural paws/limbs planted and ears/head flinching, {equip_hurt}, {lock_text}, "
+                f"Side-view 2D game creature hit-stagger recoil reaction pose strictly facing right, single solo creature ONLY, recoiling backward off-balance in impact shock with a visible flinch in its natural posture, {equip_hurt}, {lock_text}, "
                 "full body centered with generous margin on uniform solid #1B1E24 dark neutral matte background, zero ground plane, zero cast shadow, zero text"
             ),
             "idle_stance": (
-                f"Side-view 2D game creature ready combat stance strictly facing right, single solo creature ONLY, balanced natural quadruped/beast posture coiled for action, {lock_text}, "
+                f"Side-view 2D game creature ready combat stance strictly facing right, single solo creature ONLY, balanced natural posture coiled for action, {lock_text}, "
                 "full body centered with generous margin on uniform solid #1B1E24 dark neutral matte background, zero ground plane, zero cast shadow, zero text"
             ),
             "guard_block": (
-                f"Side-view 2D game creature defensive brace crouch stance strictly facing right, single solo creature ONLY, hunched low protecting head/body behind raised forelegs, shell, or wings, {equip_hurt}, {lock_text}, "
+                f"Side-view 2D game creature defensive brace crouch stance strictly facing right, single solo creature ONLY, contracted inward to protect its body, {equip_hurt}, {lock_text}, "
                 "full body centered with generous margin on uniform solid #1B1E24 dark neutral matte background, zero ground plane, zero cast shadow, zero text"
             ),
             "punch_strike": (
-                f"Side-view 2D game creature forward claw-swipe or paw strike strictly facing right, single solo creature ONLY, front paw/talon slashing horizontally toward right target while maintaining exact creature species from image1, {equip_action}, {lock_text}, "
+                f"Side-view 2D game creature rapid forward strike strictly facing right, single solo creature ONLY, extend the front of the silhouette horizontally toward the right while maintaining exact creature species from image1, {equip_action}, {lock_text}, "
                 "full body centered with generous margin on uniform solid #1B1E24 dark neutral matte background, zero ground plane, zero cast shadow, zero text"
             ),
             "kick_strike": (
-                f"Side-view 2D game creature leaping hind-kick or tail-whip strike strictly facing right, single solo creature ONLY, natural creature hind legs or tail whipping forcefully toward right edge, {equip_hurt}, {lock_text}, "
+                f"Side-view 2D game creature leaping strike strictly facing right, single solo creature ONLY, rear of the original body whipping forcefully toward the right edge, {equip_hurt}, {lock_text}, "
                 "full body centered with generous margin on uniform solid #1B1E24 dark neutral matte background, zero ground plane, zero cast shadow, zero text"
             ),
             "special_windup": (
-                f"Side-view 2D game creature special-move coil anticipation wind-up pose strictly facing right, single solo creature ONLY, crouched low with fur/crest/markings flaring in kinetic tension before attack, {equip_action}, {lock_text}, "
+                f"Side-view 2D game creature special-move coil anticipation wind-up pose strictly facing right, single solo creature ONLY, body drawn back with its markings flaring in kinetic tension before attack, {equip_action}, {lock_text}, "
                 "full body centered with generous margin on uniform solid #1B1E24 dark neutral matte background, zero ground plane, zero cast shadow, zero text"
             ),
             "monster_roar": (
@@ -626,7 +635,7 @@ def build_identity_pose_prompts(
                 "full body centered with generous margin on uniform solid #1B1E24 dark neutral matte background, zero ground plane, zero cast shadow, zero text"
             ),
             "ko_knockdown": (
-                f"Side-view 2D game defeated fainted knockout pose strictly facing right, single solo creature ONLY, zero standing opponent, zero second figure, collapsed flat on its side or belly in exhausted fainted defeat (body width wider than body height, head resting low on ground level, eyes closed or dizzy, natural paws/limbs/tail lying limp, not standing upright), strictly preserving the exact creature species, head, ears, tail count, shell/scales/fur, and exact colors of image1, zero human body, zero humanoid mannequin, zero wooden dummy, zero clothing, {equip_ko}, {ko_lock_text}, "
+                f"Side-view 2D game defeated fainted knockout pose strictly facing right, single solo creature ONLY, zero standing opponent, zero second figure, collapsed flat on its side or belly in exhausted fainted defeat (body width wider than body height, head resting low on ground level, eyes closed or dizzy, relaxed natural silhouette, not standing upright), strictly preserving the exact creature species, anatomy, markings and colors of image1, zero human body, zero humanoid mannequin, zero wooden dummy, zero clothing, {equip_ko}, {ko_lock_text}, "
                 "full body centered with generous margin on uniform solid #1B1E24 dark neutral matte background, zero ground plane, zero cast shadow, zero text"
             ),
         }

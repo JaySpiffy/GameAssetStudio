@@ -493,6 +493,7 @@ def ingest_sprite_sheet_animation(
     frame_durations_ticks: list[int] | None = None,
     phases: list[str] | None = None,
     loop: bool = True,
+    pingpong: bool = False,
     boxes: list[dict[str, Any]] | None = None,
     birefnet_model: Path | None = None,
     notes: str = "",
@@ -868,7 +869,7 @@ def ingest_sprite_sheet_animation(
         "tickRate": eff_tick_rate,
         "totalTicks": elapsed_ticks,
         "loop": bool(loop),
-        "pingpong": False,
+        "pingpong": bool(pingpong and loop),
         "anchor": amode,
         "anchorMode": amode,
         "facing": str(facing or "right").strip().lower(),
@@ -1002,6 +1003,7 @@ def _load_clip_frames(jobs_root: Path, job_id: str, anim_name: str) -> tuple[Pat
 def _resolve_face_crop_box(
     arr: np.ndarray,
     *,
+    body_type: str = "",
     face_focus: Any = "auto",
     facing: str = "right",
 ) -> tuple[int, int, int, int]:
@@ -1034,6 +1036,21 @@ def _resolve_face_crop_box(
     y0, y1 = int(yy.min()), int(yy.max() + 1)
     fg_h = max(16, y1 - y0)
     fg_w = max(16, x1 - x0)
+    if mode == "auto" and body_type == "flying":
+        # The upper silhouette is often a wing. Search for the solid front
+        # of the subject instead, discarding thin feelers and isolated edges.
+        span = max(24, round(max(fg_w, fg_h) * .40))
+        radius = max(1, round(span * .10))
+        solid = ndimage.distance_transform_edt(arr[:, :, 3] > 128) > radius
+        sy, sx = np.nonzero(solid)
+        if len(sx):
+            tip = sx.max() if face_right else sx.min()
+            band = np.abs(sx - tip) <= .26 * span
+            cx = tip + (-1 if face_right else 1) * (.45 * span - radius)
+            cy = np.median(sy[band])
+            left = max(0, min(w - span, round(cx - span / 2)))
+            top = max(0, min(h - span, round(cy - span / 2)))
+            return left, top, min(w, left + span), min(h, top + span)
     head_h = max(24, int(round(fg_h * 0.30)))
     span = max(head_h, int(round(head_h * 1.45)), 48)
     cy0 = max(0, min(max(0, h - span), y0 - 4))
@@ -1117,7 +1134,10 @@ def _render_face_crop_strip(
     for i, fr in enumerate(frames):
         rgba = fr.convert("RGBA")
         arr = np.asarray(rgba, dtype=np.uint8)
-        crop = rgba.crop(_resolve_face_crop_box(arr, face_focus=face_focus, facing=facing))
+        crop = rgba.crop(_resolve_face_crop_box(
+            arr, face_focus=face_focus, facing=facing,
+            body_type=anim_json.get("bodyType") or anim_json.get("body_type", ""),
+        ))
         zoomed = crop.resize((tile, tile), Image.Resampling.BILINEAR)
         r_idx, c_idx = divmod(i, cols)
         tx = pad + c_idx * (tile + pad)
@@ -1198,6 +1218,24 @@ def render_animation_review(
     """Render contact sheet, face zoom strip, and normal/quarter-speed MP4 (or GIF fallback) for single or layered clips."""
     primary_jdir, primary_aj, primary_frames = _load_clip_frames(jobs_root, job_id, anim_name)
     safe_anim = _validate_id(str(primary_aj.get("name") or anim_name), "anim_name")
+    if isinstance(face_focus, (list, tuple)):
+        if len(face_focus) not in (2, 3):
+            raise ValueError('face_focus must contain x, y and optional size')
+        crop = [float(v) for v in face_focus]
+        if len(crop) == 2:
+            crop.append(0.3)
+        if not all(math.isfinite(v) and v >= 0 for v in crop) or crop[2] <= 0:
+            raise ValueError('face_focus coordinates must be finite and nonnegative, with positive size')
+        from studio_runtime.resource_locks import atomic_write_json
+        requested_name = str(anim_name).strip()
+        if requested_name.startswith('anim:'):
+            requested_name = requested_name[5:]
+        requested_name = _validate_id(requested_name, 'anim_name')
+        # Separate QA preference from frame/timing metadata. Never rewrite a stale
+        # animation document or trust its internal name as a destination filename.
+        atomic_write_json(primary_jdir / f'{requested_name}_qa_focus.json',
+                          {'face_focus': crop, 'facing': str(facing or 'right').lower()})
+        face_focus = crop
     prefix = re.sub(r"_review$", "", _safe_slug(review_slug, safe_anim)) or safe_anim
 
     cw_stage = max(320, min(1920, int(canvas_width))) & ~1

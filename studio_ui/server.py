@@ -65,6 +65,7 @@ from studio_runtime import (  # noqa: E402
     projects,
     refinement,
     resource_locks,
+    runtime_diagnostics,
     scene_assembler,
     sprite_sheet_ingest,
     style_guide,
@@ -82,6 +83,7 @@ from studio_runtime import (  # noqa: E402
 )
 
 STUDIO_VERSION = "0.69.0"
+LOADED_BUILD = runtime_diagnostics.build_identity()
 SCHEMA_VERSION = 69
 
 
@@ -119,6 +121,9 @@ def _studio_capabilities() -> dict[str, Any]:
         "animation_review_renderer": True,
         "animation_batch_frame_upscale": True,
         "cross_gpu_auto_quant": True,
+        "readiness_diagnostics": True,
+        "profile_snapshots": True,
+        "explicit_audio_fallback": True,
     }
 
 
@@ -236,6 +241,23 @@ def _align_wan_4k1(n: int, *, lo: int = 13, hi: int = 49) -> int:
     clamped = max(lo, min(hi, int(n)))
     aligned = ((clamped - 1 + 3) // 4) * 4 + 1
     return min(hi, max(lo, aligned))
+
+
+def _source_still_prompt(sprite: Path) -> str:
+    """Match only the selected still, even when the batch contains several species."""
+    manifest = sprite.parent / "manifest.json"
+    try:
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    stills = data.get("stills") if isinstance(data, dict) else None
+    if not isinstance(stills, list):
+        return ""
+    stem = sprite.stem.split("_concept_", 1)[0]
+    for item in stills:
+        if isinstance(item, dict) and item.get("name") == stem:
+            return str(item.get("prompt") or "")
+    return ""
 
 
 def _wan_raw_frames_for_target(
@@ -584,7 +606,11 @@ async def _terminate_process_tree(proc: asyncio.subprocess.Process | None) -> No
 
 async def _unload_audio_service_best_effort(state: "StudioState") -> None:
     """Ask studio-audio to unload resident CUDA models before ComfyUI GPU work or after cancellation."""
+    from studio_runtime.execution_policy import gpu_first_enabled, MemoryReleaseError
+    required = gpu_first_enabled() and os.environ.get('STUDIO_CPU_ONLY') != '1'
     if state.http is None:
+        if required:
+            raise MemoryReleaseError('Audio release cannot be verified without the service client')
         return
     try:
         async with state.http.post(
@@ -592,9 +618,16 @@ async def _unload_audio_service_best_effort(state: "StudioState") -> None:
             json={},
             timeout=aiohttp.ClientTimeout(total=8),
         ) as resp:
-            await resp.read()
+            if required:
+                resp.raise_for_status()
+                result = await resp.json()
+                if not result.get('release_verified', False):
+                    raise MemoryReleaseError('Audio service did not verify release before GPU work')
+            else:
+                await resp.read()
     except Exception:
-        pass
+        if required:
+            raise
 
 
 def _save_review_sync(
@@ -835,10 +868,14 @@ def _cached_dir_list(
     loader_fn: Any,
     *args: Any,
     extra_roots: tuple[Path, ...] = (),
+    signature_fn: Any = None,
 ) -> Any:
-    sig = (_dir_root_signature(root, meta_filename),) + tuple(
-        _dir_root_signature(er, meta_filename) for er in extra_roots
-    )
+    if signature_fn is not None:
+        sig: tuple[Any, ...] = (signature_fn(),)
+    else:
+        sig = (_dir_root_signature(root, meta_filename),) + tuple(
+            _dir_root_signature(er, meta_filename) for er in extra_roots
+        )
     with _LIST_DIR_CACHE_LOCK:
         entry = _LIST_DIR_CACHE.get(cache_key)
         if entry is not None and entry[0] == sig:
@@ -1257,7 +1294,7 @@ def _scan_job_assets_sync(job_id: str) -> dict[str, Any]:
     worker_log_path = job_dir / "worker.log"
     if worker_log_path.is_file():
         try:
-            log_tail = [ln for ln in worker_log_path.read_text(encoding="utf-8", errors="replace").splitlines() if ln.strip()][-30:]
+            log_tail = runtime_diagnostics.readable_log_tail([ln for ln in worker_log_path.read_text(encoding="utf-8", errors="replace").splitlines() if ln.strip()])
         except Exception:
             log_tail = []
 
@@ -1268,6 +1305,7 @@ def _scan_job_assets_sync(job_id: str) -> dict[str, Any]:
         "review_counts": review_counts,
         "qa_summary": qa_summary,
         "log_tail": log_tail,
+        "error_summary": runtime_diagnostics.error_summary(log_tail),
         "assets": assets,
     }
     with _JOB_SCAN_CACHE_LOCK:
@@ -1277,18 +1315,65 @@ def _scan_job_assets_sync(job_id: str) -> dict[str, Any]:
     return out
 
 
-def _list_jobs_sync() -> list[dict[str, Any]]:
+_JOB_ID_TIMESTAMP_RE = re.compile(r"^\d{8}_\d{6}_")
+# Newest timestamp-named job folders examined for the recent-jobs list and its cache key.
+_RECENT_JOB_CANDIDATES = 80
+
+
+def _recent_job_dirs(limit: int = _RECENT_JOB_CANDIDATES) -> list[tuple[str, str]]:
+    """Return (name, path) for the newest job folders without statting every folder.
+
+    Job IDs start with YYYYMMDD_HHMMSS, so name order is creation order. Folders not named
+    that way are always included. Statting thousands of job folders on a Docker Desktop
+    bind mount took several seconds per /api/state poll.
+    """
     if not JOBS_ROOT.is_dir():
         return []
-    dirs: list[tuple[float, Path]] = []
+    stamped: list[tuple[str, str]] = []
+    other: list[tuple[str, str]] = []
     with os.scandir(JOBS_ROOT) as it:
         for entry in it:
             try:
                 if entry.name.startswith("_") or not entry.is_dir(follow_symlinks=False):
                     continue
-                dirs.append((entry.stat(follow_symlinks=False).st_mtime, Path(entry.path)))
             except OSError:
                 continue
+            (stamped if _JOB_ID_TIMESTAMP_RE.match(entry.name) else other).append((entry.name, entry.path))
+    stamped.sort(reverse=True)
+    return stamped[:limit] + other
+
+
+def _jobs_root_signature() -> tuple[Any, ...]:
+    """Cheap change key for the recent-jobs list: root mtime plus the candidate folders only."""
+    try:
+        root_mtime = int(JOBS_ROOT.stat().st_mtime_ns)
+    except OSError:
+        return (str(JOBS_ROOT), False, ())
+    entries: list[tuple[Any, ...]] = []
+    for name, path in _recent_job_dirs():
+        try:
+            dir_mtime = int(os.stat(path).st_mtime_ns)
+        except OSError:
+            continue
+        try:
+            mst = os.stat(os.path.join(path, "batch_summary.json"))
+            meta = (int(mst.st_mtime_ns), int(mst.st_size))
+        except OSError:
+            meta = (-1, -1)
+        entries.append((name, dir_mtime) + meta)
+    entries.sort()
+    return (str(JOBS_ROOT), True, root_mtime, tuple(entries))
+
+
+def _list_jobs_sync() -> list[dict[str, Any]]:
+    if not JOBS_ROOT.is_dir():
+        return []
+    dirs: list[tuple[float, Path]] = []
+    for _name, path in _recent_job_dirs():
+        try:
+            dirs.append((os.stat(path).st_mtime, Path(path)))
+        except OSError:
+            continue
     dirs.sort(key=lambda pair: pair[0], reverse=True)
     jobs: list[dict[str, Any]] = []
     for mtime, d in dirs[:40]:
@@ -1560,6 +1645,11 @@ class StudioState:
         self.comfy_draining: bool = False
         self.warm_worker_proc: asyncio.subprocess.Process | None = None
         self._warm_worker_lock = asyncio.Lock()
+        self.worker_build = None
+        self.disk_build = LOADED_BUILD
+        self.preflight = {"ok": None, "checks": [], "status": "not_checked"}
+        self.last_verified_preflight = None
+        self.video_status = video_workflow_adapters.list_video_workflows(output_root=OUTPUT_ROOT, probe_comfy=False)
         self.job: dict[str, Any] = {
             "running": False,
             "job_id": None,
@@ -1618,7 +1708,7 @@ class StudioState:
 
     def _persist_terminal_items(self) -> None:
         for it in self.queue_items:
-            if it.get("status") not in {"complete", "failed", "cancelled"} or it.get("_state_persisted"):
+            if it.get("status") not in {"complete", "failed", "cancelled", "interrupted"} or it.get("_state_persisted"):
                 continue
             jid = str(it.get("job_id") or "").strip()
             if not jid or not SAFE_ID_RE.match(jid):
@@ -1659,7 +1749,7 @@ class StudioState:
         payload = self._prepare_queue_payload()
         await asyncio.to_thread(_write_json_atomic, QUEUE_FILE, payload)
 
-    def queue_snapshot(self, project_id: str | None = None) -> dict[str, Any]:
+    def queue_snapshot(self, project_id: str | None = None, *, discovery: bool = False) -> dict[str, Any]:
         active = next((it for it in self.queue_items if it.get("status") == "running"), None)
         queued = [it for it in self.queue_items if it.get("status") == "queued"]
         pos_map = {str(it.get("job_id") or ""): idx for idx, it in enumerate(queued, start=1)}
@@ -1670,7 +1760,16 @@ class StudioState:
             else self.queue_items
         )
         annotated_items: list[dict[str, Any]] = []
-        for it in source_items[-40:]:
+        # MCP needs the front of the FIFO and accurate history totals. The dashboard
+        # retains its historical 40-entry window unless explicitly requested.
+        visible = source_items
+        if discovery:
+            pending = [it for it in source_items if it.get('status') == 'queued']
+            history = [it for it in source_items if it.get('status') not in {'queued', 'running'}]
+            visible = [it for it in source_items if it.get('status') == 'running'] + pending[:100] + history[-50:]
+        else:
+            visible = source_items[-40:]
+        for it in visible:
             cp = copy.deepcopy(it)
             jid = str(cp.get("job_id") or "")
             if cp.get("status") == "queued":
@@ -1690,6 +1789,8 @@ class StudioState:
             "queued_count": len(queued),
             "items": annotated_items,
         }
+        if discovery:
+            snap['history_count'] = len(history)
         if clean_pid:
             snap["project_id"] = clean_pid
             snap["project_queued_count"] = sum(
@@ -1715,6 +1816,11 @@ class StudioState:
             self.job["elapsed_s"] = round(time.time() - self.job["started_at"], 1)
         return {
             "server_version": STUDIO_VERSION,
+            "release_version": runtime_diagnostics.RELEASE_VERSION,
+            "runtime_build": {"server": LOADED_BUILD, "disk": self.disk_build, "worker": self.worker_build,
+                "server_restart_required": LOADED_BUILD != self.disk_build,
+                "worker_restart_required": self.worker_build is not None and self.worker_build != self.disk_build},
+            "preflight": self.preflight,
             "schema_version": SCHEMA_VERSION,
             "capabilities": _studio_capabilities(),
             "telemetry": self.telemetry,
@@ -1723,7 +1829,8 @@ class StudioState:
             "queue": self.queue_snapshot(),
             "logs": list(self.logs),
             "profiles": _cached_dir_list("profiles", PROFILES_DIR, None, _list_profiles),
-            "jobs": _cached_dir_list("jobs", JOBS_ROOT, "batch_summary.json", _list_jobs_sync),
+            "jobs": _cached_dir_list("jobs", JOBS_ROOT, "batch_summary.json", _list_jobs_sync,
+                                     signature_fn=_jobs_root_signature),
             "projects": _cached_dir_list("projects", PROJECTS_ROOT, "project.json", projects.list_projects, PROJECTS_ROOT),
             "ui_kits": _cached_dir_list("ui_kits", UI_KITS_ROOT, "ui_kit.json", ui_kit.list_ui_kits, UI_KITS_ROOT),
             "ui_layouts": _cached_dir_list("ui_layouts", UI_LAYOUTS_ROOT, "layout.json", ui_layout_builder.list_ui_layouts, UI_LAYOUTS_ROOT),
@@ -1754,7 +1861,7 @@ class StudioState:
                 DIRECTIONAL_KITS_ROOT,
             ),
             "animation_rigs": _cached_dir_list("animation_rigs", ANIMATION_RIGS_ROOT, "rig.json", animation_rig.list_rigs, ANIMATION_RIGS_ROOT),
-            "video_workflows": video_workflow_adapters.list_video_workflows(output_root=OUTPUT_ROOT, probe_comfy=False),
+            "video_workflows": self.video_status,
             "modular_characters": _cached_dir_list(
                 "modular_characters",
                 MODULAR_CHARS_ROOT,
@@ -1789,6 +1896,14 @@ class StudioState:
                             return
         except Exception:
             pass
+
+    async def diagnostics_loop(self) -> None:
+        # Slow model discovery must never delay live telemetry / websocket readiness.
+        while True:
+            self.disk_build = await asyncio.to_thread(runtime_diagnostics.build_identity)
+            self.video_status = await asyncio.to_thread(video_workflow_adapters.list_video_workflows,
+                base_url=COMFYUI_URL, output_root=OUTPUT_ROOT)
+            await asyncio.sleep(30)
 
     async def telemetry_loop(self) -> None:
         while True:
@@ -1974,6 +2089,26 @@ class StudioState:
         extra_args: list[str],
         project_id: str | None = None,
     ) -> dict[str, Any]:
+        from studio_runtime.profile_snapshots import pin_manifest_profiles
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.is_file() else {}
+            if await asyncio.to_thread(pin_manifest_profiles, manifest, manifest_path.parent, PROFILES_DIR):
+                await asyncio.to_thread(resource_locks.atomic_write_json, manifest_path, manifest)
+        except (OSError, ValueError) as exc:
+            raise web.HTTPBadRequest(text=str(exc)) from exc
+        # Opt-in admission enforcement preserves existing remote/custom installations.
+        if os.environ.get("STUDIO_PREFLIGHT_ENFORCE") == "1" and kind != "audio_kit" and self.http:
+            self.preflight = await runtime_diagnostics.local_preflight(
+                self.http, COMFYUI_URL, OUTPUT_ROOT, STUDIO_ROOT / "input", MODELS_DIR,
+                busy=bool(self.job.get("running") and self.active_proc is not None
+                          and self.active_proc.returncode is None and self.comfy.get("ws_connected")),
+                previous=self.last_verified_preflight, manifest=manifest)
+            if self.preflight["ok"] and not any(c.get("deferred") for c in self.preflight["checks"]):
+                self.last_verified_preflight = copy.deepcopy(self.preflight)
+            if not self.preflight["ok"]:
+                raise web.HTTPServiceUnavailable(content_type="application/json", text=json.dumps({
+                    "error": "local_preflight_failed", "message": "Local storage/connection checks failed.",
+                    "preflight": self.preflight}))
         clean_pid = str(project_id).strip() if project_id is not None else ""
         async with self.job_lock:
             item = {
@@ -2526,10 +2661,11 @@ class StudioState:
     async def _ingest_job_log_line(self, job_id: str, line: str, job_logs: list[str]) -> None:
         if not line:
             return
+        line = runtime_diagnostics._redact_log_line(line)[:1000]
         self.logs.append(line)
         job_logs.append(line)
         if len(job_logs) > 200:
-            del job_logs[:-200]
+            job_logs[:] = runtime_diagnostics.error_summary(job_logs[:-180]) + job_logs[-180:]
         await self.broadcast("log", {"line": line})
         should_refresh = self._update_stage_from_line(line)
         self.job["elapsed_s"] = round(time.time() - float(self.job["started_at"]), 1)
@@ -2553,7 +2689,7 @@ class StudioState:
                 self.job["error"] = str(exc)
                 self.job["stage_detail"] = str(exc)
                 job_logs.append(f"[Monitor Error] {exc}")
-                self.job["log_tail"] = job_logs[-30:]
+                self.job["log_tail"] = runtime_diagnostics.readable_log_tail(job_logs)
             else:
                 self.job["exit_code"] = rc
                 self.job["elapsed_s"] = round(time.time() - float(self.job["started_at"]), 1)
@@ -2576,15 +2712,15 @@ class StudioState:
                     self.job["stage_detail"] = f"Completed in {self.job['elapsed_s']}s"
                 else:
                     self.job["stage"] = "failed"
-                    self.job["error"] = f"Process exited with code {rc}"
+                    self.job["error"] = " | ".join(runtime_diagnostics.error_summary(job_logs)) or f"Process exited with code {rc}"
                     self.job["stage_detail"] = self.job["error"]
-                    self.job["log_tail"] = job_logs[-30:]
+                    self.job["log_tail"] = runtime_diagnostics.readable_log_tail(job_logs)
         finally:
             if job_logs:
                 try:
                     jdir_log = _safe_job_dir(job_id)
                     jdir_log.mkdir(parents=True, exist_ok=True)
-                    (jdir_log / "worker.log").write_text("\n".join(job_logs[-120:]) + "\n", encoding="utf-8")
+                    (jdir_log / "worker.log").write_text("\n".join(runtime_diagnostics.readable_log_tail(job_logs, 120)) + "\n", encoding="utf-8")
                 except Exception:
                     pass
             self.active_proc = None
@@ -2632,6 +2768,9 @@ class StudioState:
         started = False
         async with self._warm_worker_lock:
             try:
+                self.disk_build = await asyncio.to_thread(runtime_diagnostics.build_identity)
+                if self.warm_worker_proc is not None and self.worker_build != self.disk_build:
+                    await self._terminate_warm_worker()
                 proc = self.warm_worker_proc
                 if proc is None or proc.returncode is not None:
                     env = os.environ.copy()
@@ -2654,6 +2793,7 @@ class StudioState:
                         await _terminate_process_tree(proc)
                         return False
                     self.warm_worker_proc = proc
+                    self.worker_build = ready_msg.get("build")
 
                 assert proc.stdin is not None and proc.stdout is not None
                 self.active_proc = proc
@@ -2732,12 +2872,30 @@ class StudioState:
         await self._finalize_monitored_job(job_id, rc, job_logs, keep_running=keep_running, exc=exc_caught)
 
 
-def _parse_prompt_lines(prompts_text: str) -> list[tuple[str, str]]:
+# Default still names follow the profile's asset category ("name: prompt" lines still win).
+# Character profiles keep the historical "creature_NN" names.
+_DEFAULT_NAME_PREFIX_BY_CATEGORY = {
+    "character": "creature",
+    "world_prop": "prop",
+    "world_backdrop": "backdrop",
+    "world_tile": "tile",
+    "ui_icon": "icon",
+    "vfx": "vfx",
+}
+
+
+def _default_name_prefix(profile_data: dict[str, Any]) -> str:
+    if not isinstance(profile_data, dict):
+        return "asset"
+    return _DEFAULT_NAME_PREFIX_BY_CATEGORY.get(str(profile_data.get("assetCategory") or "").strip().lower(), "asset")
+
+
+def _parse_prompt_lines(prompts_text: str, default_prefix: str = "creature") -> list[tuple[str, str]]:
     parsed: list[tuple[str, str]] = []
     used: set[str] = set()
     lines = [ln.strip() for ln in prompts_text.splitlines() if ln.strip()]
     for idx, ln in enumerate(lines, start=1):
-        name = f"creature_{idx:02d}"
+        name = f"{default_prefix}_{idx:02d}"
         body = ln
         if ":" in ln:
             left, right = ln.split(":", 1)
@@ -3092,6 +3250,10 @@ def _finalize_pack_archive(
     pixel_crisp: bool = False,
 ) -> dict[str, Any]:
     if include_godot:
+        # Unity and Godot both recognise .anim, but their formats are incompatible.
+        # A manual extract of the entire mixed pack must leave Unity files alone.
+        if (pack_dir / "unity").is_dir():
+            (pack_dir / "unity" / ".gdignore").touch()
         import_sidecars = export_formats.write_godot_import_sidecars_for_pack(
             pack_dir,
             res_root,
@@ -3168,7 +3330,7 @@ def _export_pack_sync(
     pack_id = f"{ts}_{slug}"
     res_root = export_formats.normalize_godot_res_root(godot_res_root, slug)
     PACKS_ROOT.mkdir(parents=True, exist_ok=True)
-    pack_dir = (PACKS_ROOT / pack_id).resolve()
+    pack_dir = export_formats.pack_directory(PACKS_ROOT / pack_id)
     pack_dir.mkdir(parents=True, exist_ok=True)
 
     eff_pixel_crisp = (
@@ -3278,7 +3440,7 @@ def _export_character_pack_sync(
     pack_id = f"{ts}_{char_slug}_character_pack"
     res_root = export_formats.normalize_godot_res_root(godot_res_root, f"{char_slug}_pack")
     PACKS_ROOT.mkdir(parents=True, exist_ok=True)
-    pack_dir = (PACKS_ROOT / pack_id).resolve()
+    pack_dir = export_formats.pack_directory(PACKS_ROOT / pack_id)
     pack_dir.mkdir(parents=True, exist_ok=True)
 
     eff_pixel_crisp = (
@@ -3838,7 +4000,7 @@ ALLOWED_JOB_ASSET_EXTS = {".png", ".gif", ".jpg", ".jpeg", ".webp", ".bmp", ".sv
 
 
 def _is_allowed_local_origin(origin: str) -> bool:
-    """Strictly verify Origin against loopback hosts or STUDIO_ALLOWED_ORIGINS (defeats DNS rebinding)."""
+    """Verify browser Origin; the shared Host guard also protects ordinary reads."""
     cleaned = origin.strip().rstrip("/").lower()
     if not cleaned:
         return True
@@ -3860,6 +4022,9 @@ def _is_allowed_local_origin(origin: str) -> bool:
 @web.middleware
 async def _origin_csrf_middleware(req: web.Request, handler: Any) -> web.StreamResponse:
     """Block cross-origin/cross-site mutating requests and CSWSH WebSocket upgrades while permitting local tools."""
+    from studio_runtime.http_security import request_host_is_allowed
+    if not request_host_is_allowed(req.headers):
+        raise web.HTTPForbidden(text="Untrusted Host. Configure the exact custom hostname in STUDIO_ALLOWED_HOSTS.")
     method = req.method.upper()
     is_ws = req.path == "/ws"
     if method in ("POST", "PUT", "PATCH", "DELETE") or is_ws:
@@ -3997,16 +4162,27 @@ def build_app(state: StudioState) -> web.Application:
             state.clients.discard(ws)
         return ws
 
+    @routes.get("/api/doctor")
+    async def api_doctor(_req: web.Request) -> web.Response:
+        state.preflight = await runtime_diagnostics.local_preflight(
+            state.http, COMFYUI_URL, OUTPUT_ROOT, STUDIO_ROOT / "input", MODELS_DIR,
+            manifest={'stills': [{}], 'animations': [{}]})
+        audio = await runtime_diagnostics.audio_service_status(state.http, AUDIO_SERVICE_URL)
+        return web.json_response({**state.preflight, "audio": audio, "runtime_build": state.snapshot()["runtime_build"],
+                                  "models": _check_models_status()})
+
     @routes.get("/api/state")
     async def api_state(_req: web.Request) -> web.Response:
         snap = await asyncio.to_thread(state.snapshot)
+        if _req.query.get('queue_view') == 'discovery':
+            snap['queue'] = state.queue_snapshot(discovery=True)
         return web.json_response(snap)
 
     @routes.get("/api/job_state")
     async def api_job_state(req: web.Request) -> web.Response:
         if state.job["running"] and state.job["started_at"]:
             state.job["elapsed_s"] = round(time.time() - state.job["started_at"], 1)
-        q_snap = state.queue_snapshot()
+        q_snap = state.queue_snapshot(discovery=req.query.get('queue_view') == 'discovery')
         payload: dict[str, Any] = {
             "job": state.job,
             "queue": q_snap,
@@ -4109,6 +4285,9 @@ def build_app(state: StudioState) -> web.Application:
             prof_data = json.loads(prof_path.read_text(encoding="utf-8"))
         except Exception as exc:
             raise web.HTTPBadRequest(text=f"Failed to parse profile {prof_name}: {exc}") from exc
+        name_prefix = _default_name_prefix(prof_data)
+        if name_prefix != "creature":
+            items = _parse_prompt_lines(prompts_text, name_prefix)
 
         tier = str(body.get("tier", "pbr20")).strip().lower()
         is_fast = (tier == "fast")
@@ -4329,6 +4508,7 @@ def build_app(state: StudioState) -> web.Application:
                         if (override_prof or using_refs)
                         else str(prof_data.get("negativePrompt", ""))
                     )
+                base_n = style_guide.subject_aware_negatives(base_n, pr)
                 if negative_lock and negative_lock.lower() not in base_n.lower():
                     base_n = f"{base_n}, {negative_lock}" if base_n else negative_lock
                 item_dir = (
@@ -4400,7 +4580,7 @@ def build_app(state: StudioState) -> web.Application:
             manifest["projectStyleGuide"] = directives
         manifest_path = job_dir / "manifest.json"
         summary_path = job_dir / "batch_summary.json"
-        manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+        resource_locks.atomic_write_json(manifest_path, manifest)
 
         qinfo = await state.enqueue_batch_job(
             job_id=job_id,
@@ -4715,7 +4895,7 @@ def build_app(state: StudioState) -> web.Application:
             "fusions": [],
             "animations": [],
         }
-        (job_dir / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+        resource_locks.atomic_write_json(job_dir / "manifest.json", manifest)
         (job_dir / "batch_summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
         cache_key = str(job_dir.resolve())
         with _JOB_SCAN_CACHE_LOCK:
@@ -4923,6 +5103,7 @@ def build_app(state: StudioState) -> web.Application:
                     defringe_strength=defringe_strength,
                     strip_floor_shadow=strip_floor_shadow,
                     preserve_sparse_alpha=preserve_sparse_alpha,
+                    pingpong=bool(body.get("pingpong", False)),
                     adaptive_gutters=adaptive_gutters,
                     explicit_rects=explicit_rects,
                     source_order=source_order,
@@ -4994,7 +5175,7 @@ def build_app(state: StudioState) -> web.Application:
                 }
             ],
         }
-        (job_dir / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+        resource_locks.atomic_write_json(job_dir / "manifest.json", manifest)
         (job_dir / "batch_summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
 
         cache_key = str(job_dir.resolve())
@@ -5282,28 +5463,28 @@ def build_app(state: StudioState) -> web.Application:
         elif "canonical_scale" in merged_in:
             canonical_scale = bool(merged_in["canonical_scale"])
         else:
-            canonical_scale = preset in ("attack", "walk_cycle", "hurt", "jump", "death", "transition_one_way")
+            canonical_scale = preset in ("idle", "attack", "walk_cycle", "hurt", "jump", "death", "transition_one_way")
 
         base_name = _sanitize_slug(
             str(merged_in.get("jobName") or merged_in.get("job_name") or src_path.stem.split("_concept_")[0]),
             "creature",
         )
 
-        id_guard = "strictly preserve exact facial likeness, hair color, outfit colors, and proportions from frame 1"
-        default_prompts = {
-            "idle": f"Locked static camera, creature standing in place on uniform solid #1B1E24 matte background: chest heaves with rhythmic breathing, subtle head alertness, gentle weight shift, smooth readable RPG battle idle animation, {id_guard}",
-            "walk_cycle": f"Locked static camera on uniform solid #1B1E24 matte background, creature performing an in-place side-scrolling or three-quarter looping walk cycle with natural alternating leg strides, subtle vertical bounce, and counterbalanced arm or tail swing, {id_guard}",
-            "turn180": f"Locked static camera on uniform solid #1B1E24 matte background, creature smoothly pivoting and turning its full body 180 degrees in place from facing right to facing left through a clean front view while keeping horns, limbs, armor markings, and tail intact, {id_guard}",
-            "attack": f"Locked static camera on uniform solid #1B1E24 matte background, creature executing a clean physical RPG melee strike facing right: brief crouch wind-up into a crisp forward lunge swinging or thrusting weapons or forelimbs cleanly without bright flashes or glow washout, {id_guard}",
-            "walk_around": f"Static wide camera on uniform solid #1B1E24 matte background, creature freely walking around in a smooth small circle: steps forward briskly with alternating limbs lifting cleanly and turns body naturally inside frame, {id_guard}",
-            "death": f"Locked static camera on uniform solid #1B1E24 matte background, creature collapsing smoothly in a one-way defeat animation into resting remains without popping back upright, {id_guard}",
-            "hurt": f"Locked static camera on uniform solid #1B1E24 matte background, creature flinching sharply backward from impact with brief recoil and clean return toward combat stance, {id_guard}",
-            "transition_one_way": "Locked static camera on uniform solid #1B1E24 matte background, smooth continuous one-way pose transition directly into the target resting silhouette without rebounding to start",
-        }
-        if not prompt:
-            prompt = default_prompts.get(preset, default_prompts["idle"]) + pos_suffix
-        elif pos_suffix:
-            prompt = f"{prompt}{pos_suffix}"
+        requested = (body.get("bodyType") or body.get("body_type")
+                     or merged_in.get("bodyType") or merged_in.get("body_type") or "auto")
+        source_hint = await asyncio.to_thread(_source_still_prompt, src_path)
+        try:
+            motion_body = directional_character.resolve_motion_body(
+                identity, source_hint, prompt or src_path.stem.replace("_", " "), str(requested).strip().lower()
+            )
+        except ValueError as exc:
+            raise web.HTTPBadRequest(text=str(exc)) from exc
+        if not prompt and preset == "attack" and end_path is not None and not keyframe_chain and loop_mode != "pingpong":
+            # Each generated half has its own strike or recovery instruction.
+            # Do not ask for two complete attacks across the two segments.
+            prompt = ("Single subject in the original facing direction. Keep the full silhouette, anatomy, colours "
+                      "and markings of the reference. Locked static camera, uniform solid #1B1E24 matte background.")
+        prompt = (prompt or directional_character.default_motion_prompt(motion_body, preset)) + pos_suffix
 
         std_frames = _wan_raw_frames_for_target(target_frames, is_pixel_high=is_pixel_high)
         flf_frames = _wan_raw_frames_for_target(target_frames, is_pixel_high=is_pixel_high, is_flf=True)
@@ -5342,6 +5523,7 @@ def build_app(state: StudioState) -> web.Application:
         anim_item: dict[str, Any] = {
             "name": f"{base_name}_{preset}",
             "action": preset,
+            "bodyType": motion_body,
             "motionControl": str(merged_in.get("motionControl") or merged_in.get("motion_control") or "auto").strip().lower(),
             "start": str(src_path),
             "out": str(job_dir),
@@ -5365,6 +5547,10 @@ def build_app(state: StudioState) -> web.Application:
             "sageAttention": sage_attn,
             "compileBackend": compile_backend,
         }
+        if (preset == "attack" and not keyframe_chain and end_path is None and not custom_pose_kfs_norm
+                and not str(merged_in.get("prompt") or "").strip() and anim_item["motionControl"] == "auto"
+                and loop_mode == "auto" and return_to_start_req is not False):
+            anim_item["recoverFacing"] = True
         if custom_pose_kfs_norm:
             anim_item["customPoseKeyframes"] = custom_pose_kfs_norm
             (job_dir / "custom_pose_keyframes.json").write_text(
@@ -5399,6 +5585,12 @@ def build_app(state: StudioState) -> web.Application:
                 if preset == "attack"
                 else (one_way_neg if preset in ("death", "transition_one_way") else (hurt_neg if preset == "hurt" else (f"static freeze, blur, morphing limbs, cropped sprite{neg_suffix}" if neg_suffix else "")))
             )
+            # A walk authored A -> B -> A is one period. Let the packer omit
+            # the repeated endpoint and tell engine exporters to repeat it.
+            closed_walk = (
+                preset == "walk_cycle" and loop_mode in ("auto", "forward_loop")
+                and (chain_return or keyframe_chain[-1]["path"] == str(src_path))
+            )
             chain_updates: dict[str, Any] = {
                 "animMode": "flf2v",
                 "end": keyframe_chain[-1]["path"],
@@ -5407,7 +5599,7 @@ def build_app(state: StudioState) -> web.Application:
                 "chainedFlf2v": True,
                 "segmentFrames": seg_frames,
                 "frames": seg_frames * n_chain_segs,
-                "loop": False,
+                "loop": closed_walk,
                 "pingpong": False,
                 "returnToStart": False,
                 "trimStatic": False,
@@ -5587,9 +5779,18 @@ def build_app(state: StudioState) -> web.Application:
                 raw_wf_id = video_workflow_adapters.validate_workflow_id(raw_wf_id)
             if raw_cwf is not None:
                 raw_cwf = video_workflow_adapters.validate_comfy_api_graph(raw_cwf)
+            graph = raw_cwf or {}
+            if video_backend == "custom_workflow" and raw_wf_id and not graph:
+                graph = video_workflow_adapters.load_custom_workflow_doc(
+                    raw_wf_id, output_root=OUTPUT_ROOT,
+                )["prompt"]
+            try:
+                h3_notice = video_workflow_adapters.h3_workflow_notice(video_backend, graph, OUTPUT_ROOT)
+            except video_workflow_adapters.H3AcceptanceRequired as exc:
+                raise web.HTTPForbidden(text=str(exc)) from exc
             if video_backend == "custom_workflow" and not raw_wf_id and raw_cwf is None:
                 raise ValueError("custom_workflow requires videoWorkflowId or customWorkflow JSON.")
-        except ValueError as exc:
+        except (ValueError, FileNotFoundError) as exc:
             raise web.HTTPBadRequest(text=str(exc)) from exc
 
         anim_defaults = {
@@ -5639,6 +5840,8 @@ def build_app(state: StudioState) -> web.Application:
             anim_item["pingpong"] = False
             anim_item["closeCyclicLoop"] = True
 
+        if h3_notice:
+            anim_item["modelNotice"] = h3_notice
         # MiniMax H3 is a 39+ frame cinematic video model: when no separate end keyframe is given on side-on combat/loop
         # presets (`idle`, `walk_cycle`, `attack`, `hurt`), automatically anchor `last_frame` to the hero stance (`flf2v`)
         # so the character stays strictly in its 2D facing plane instead of rotating toward the camera!
@@ -5657,6 +5860,27 @@ def build_app(state: StudioState) -> web.Application:
             anim_item["loop"] = want_loop_h3
             anim_item["pingpong"] = is_pp_h3
             anim_item["closeCyclicLoop"] = bool(want_loop_h3 and not is_pp_h3)
+
+        if (video_backend == "wan2.2" and anim_item.get("animMode") == "i2v"
+                and not custom_pose_kfs_norm and anim_item["motionControl"] == "auto"):
+            if motion_body != "humanoid":
+                anim_item["motionControl"] = "none"
+                anim_item["bodyArchetype"] = motion_body if motion_body in {"quadruped", "flying"} else "creature"
+
+                # Default solo strikes should recover to the original facing.
+                # Keep authored prompts, keyframes and manual controls untouched.
+                if anim_item.get("recoverFacing"):
+                    anim_item.update({
+                        "animMode": "flf2v", "end": str(src_path),
+                        # Keep the full undistilled pixel action budget.
+                        "frames": std_frames if is_pixel_high else flf_frames,
+                        "trimStatic": False, "chainedFlf2v": False,
+                    })
+
+        if (video_backend == "wan2.2" and preset == "walk_cycle"
+                and anim_item.get("animMode") == "i2v" and not anim_item.get("pingpong")
+                and not custom_pose_kfs_norm and anim_item["motionControl"] == "auto"):
+            anim_item["anchorWalkLoop"] = True
 
         avail_mc = _available_wan_motion_controls() if video_backend == "wan2.2" else {}
         mc_req = str(anim_item.get("motionControl") or "auto").strip().lower()
@@ -5703,6 +5927,23 @@ def build_app(state: StudioState) -> web.Application:
             extra_payload["warnings"] = warnings
         return anim_item, anim_defaults, project_id or "", character_id or "", ([extra_payload] if extra_payload else [])
 
+    @routes.post("/api/h3/accept")
+    async def api_h3_accept(req: web.Request) -> web.Response:
+        # Use the same first-party browser session as human artwork approvals.
+        origin = req.headers.get("Origin", "")
+        if (req.content_type != "application/json" or _resolve_review_actor(req)[1] != "human"
+                or req.headers.get("Sec-Fetch-Site") != "same-origin"
+                or origin not in (f"http://{req.host}", f"https://{req.host}")):
+            raise web.HTTPForbidden(text="Confirm in the local Studio window.")
+        body = await _read_json_dict(req)
+        try:
+            video_workflow_adapters.save_h3_acceptance(OUTPUT_ROOT, body)
+        except ValueError as exc:
+            raise web.HTTPBadRequest(text=str(exc)) from exc
+        except OSError as exc:
+            raise web.HTTPInternalServerError(text="Cannot store H3 permission in the output folder.") from exc
+        return web.json_response({"accepted": True})
+
     @routes.get("/api/video_workflows")
     async def api_list_video_workflows(req: web.Request) -> web.Response:
         probe = str(req.query.get("probe", "1")).strip().lower() not in ("0", "false", "no")
@@ -5712,6 +5953,9 @@ def build_app(state: StudioState) -> web.Application:
             output_root=OUTPUT_ROOT,
             probe_comfy=probe,
         )
+        if any(b.get("backend") == "minimax_h3" for b in data["backends"]):
+            data["h3_terms"] = {"id": video_workflow_adapters.H3_TERMS_ID,
+                                "accepted": video_workflow_adapters.h3_accepted(OUTPUT_ROOT)}
         return web.json_response(data)
 
     @routes.get("/api/video_workflows/{workflow_id}")
@@ -5797,7 +6041,7 @@ def build_app(state: StudioState) -> web.Application:
         }
         manifest_path = job_dir / "manifest.json"
         summary_path = job_dir / "batch_summary.json"
-        manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+        resource_locks.atomic_write_json(manifest_path, manifest)
 
         qinfo = await state.enqueue_batch_job(
             job_id=job_id,
@@ -5827,6 +6071,7 @@ def build_app(state: StudioState) -> web.Application:
             "pixelColors", "pixel_colors", "loopMode", "loop_mode", "anchor",
             "canonicalScale", "canonical_scale", "wanQuant", "wan_quant",
             "sageAttention", "sage_attention", "compileBackend", "compile_backend",
+            "bodyType", "body_type",
             "motionControl", "motion_control", "easyCache", "easy_cache",
             "videoBackend", "video_backend", "videoWorkflowId", "video_workflow_id",
             "customWorkflow", "custom_workflow", "workflowBindings", "workflow_bindings",
@@ -5874,7 +6119,7 @@ def build_app(state: StudioState) -> web.Application:
         }
         manifest_path = job_dir / "manifest.json"
         summary_path = job_dir / "batch_summary.json"
-        manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+        resource_locks.atomic_write_json(manifest_path, manifest)
 
         qinfo = await state.enqueue_batch_job(
             job_id=job_id,
@@ -6107,10 +6352,30 @@ def build_app(state: StudioState) -> web.Application:
             body.get("projectId") or body.get("project_id"),
         )
         req_subject_type = str(body.get("subjectType") or body.get("subject_type") or "").strip().lower()
-        is_non_humanoid = character_identity.is_non_humanoid_identity(
-            identity,
-            text_hint=f"{base_name} {req_subject_type}",
-        )
+        # Resolve once for both pose text and guide selection, including saved identities.
+        source_hint = await asyncio.to_thread(_source_still_prompt, src_path)
+        requested = str(body.get("bodyType") or body.get("body_type") or "auto").strip().lower()
+        if requested == "auto" and req_subject_type in ("human", "humanoid"):
+            requested = "humanoid"
+        try:
+            motion_body = directional_character.resolve_motion_body(
+                identity, source_hint, base_name, requested,
+                unknown="creature" if identity or source_hint else "humanoid",
+            )
+        except ValueError as exc:
+            raise web.HTTPBadRequest(text=str(exc)) from exc
+        if requested == "auto" and req_subject_type == "creature" and motion_body == "humanoid":
+            motion_body = "creature"
+        is_non_humanoid = motion_body != "humanoid"
+        pose_identity = identity
+        anatomy_hint = str((identity or {}).get("species_archetype") or source_hint or base_name)
+        if is_non_humanoid and not identity:
+            archetype = {
+                "quadruped": "quadruped", "serpentine": "serpent" if re.search(r"\b(?:serpent|snake|viper|cobra|python)\b", anatomy_hint, re.I) else "limbless creature",
+                "multi_legged": "many-legged creature", "amorphous": "soft-bodied creature",
+                "flying": "winged creature", "floating": "floating creature", "swimming": "swimming creature",
+            }.get(motion_body, "creature")
+            pose_identity = {"species_archetype": archetype}
         eff_subject_type = req_subject_type or ("creature" if is_non_humanoid else "human")
         use_proj_style = bool(
             body.get("useProjectStyle") if "useProjectStyle" in body else body.get("use_project_style", True)
@@ -6183,11 +6448,21 @@ def build_app(state: StudioState) -> web.Application:
                 raise web.HTTPBadRequest(text=f"Invalid poseGuideB64 image: {exc}") from exc
 
         pose_prompts, neg_prompt = character_identity.build_identity_pose_prompts(
-            identity,
+            pose_identity,
             poses,
+            non_human=is_non_humanoid,
             attack_archetype=attack_archetype,
             hero_png_path=src_path,
         )
+        if (not custom_joints_512 and not pose_guide_prompt and not pose_guide_path and "attack_pose" in pose_prompts
+                and attack_archetype in ("", "thrust") and is_non_humanoid
+                and re.search(r"\b(?:serpent|snake|viper|cobra|python)\b", anatomy_hint, re.I)
+                and motion_body == "serpentine"):
+            pose_prompts["attack_pose"] += (
+                ", Side profile, head extended far forward to the right at the height of the lower body. "
+                "Jaws wide open with mouth facing directly right. Neck stretches out horizontally, "
+                "remaining coils gathered at the far left. Keep the entire tail and head inside the frame."
+            )
         if pose_guide_prompt and guide_targets:
             pose_prompts = {
                 k: (f"{v}, {pose_guide_prompt}" if k in guide_targets else v)
@@ -6244,6 +6519,7 @@ def build_app(state: StudioState) -> web.Application:
                 "heroRef": str(src_path),
                 "poseRole": pose,
                 "prompt": pose_prompts[pose],
+                "bodyType": motion_body,
                 **({"nonHumanoid": True} if is_non_humanoid else {}),
                 **({"poseGuide": pg_str} if pg_str else {}),
                 **({"customPoseJoints": raw_pose_joints} if (custom_joints_512 is not None and pose in guide_targets) else {}),
@@ -6299,7 +6575,7 @@ def build_app(state: StudioState) -> web.Application:
             manifest["projectStyleGuide"] = directives
         manifest_path = job_dir / "manifest.json"
         summary_path = job_dir / "batch_summary.json"
-        manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+        resource_locks.atomic_write_json(manifest_path, manifest)
 
         qinfo = await state.enqueue_batch_job(
             job_id=job_id,
@@ -6752,6 +7028,7 @@ def build_app(state: StudioState) -> web.Application:
             proj,
             asset_category=cat,
             roots=_project_roots_map(),
+            subject_prompt=str(req.query.get("subject_prompt") or ""),
         )
         return web.json_response({
             "ok": True,
@@ -8219,20 +8496,10 @@ def build_app(state: StudioState) -> web.Application:
 
     @routes.get("/api/audio/status")
     async def api_audio_status(_req: web.Request) -> web.Response:
-        if state.http:
-            try:
-                async with state.http.get(
-                    f"{AUDIO_SERVICE_URL}/status",
-                    timeout=aiohttp.ClientTimeout(total=2.5),
-                ) as resp:
-                    if resp.status < 400:
-                        data = await resp.json()
-                        if isinstance(data, dict):
-                            data["reachable"] = True
-                            return web.json_response(data)
-            except Exception:
-                pass
-        return web.json_response({
+        probe = await runtime_diagnostics.audio_service_status(state.http, AUDIO_SERVICE_URL)
+        if probe['reachable']:
+            return web.json_response(probe)
+        fallback = {
             "ok": True,
             "reachable": False,
             "service": "studio-audio",
@@ -8251,7 +8518,12 @@ def build_app(state: StudioState) -> web.Application:
                 "ace_step_1_5": {"category": "music", "license_tier": "mit", "installed": False},
                 "procedural_music": {"category": "music", "license_tier": "cc0_procedural", "installed": True},
             },
-        })
+        }
+        fallback.update({key: value for key, value in probe.items() if key != 'engines'})
+        for name, engine in fallback['engines'].items():
+            engine['readiness'] = ({'status': 'local_procedural_available', 'weights': {'status': 'not_required'}}
+                                   if name.startswith('procedural_') else probe['readiness'])
+        return web.json_response(fallback)
 
     @routes.get("/api/audio_kits")
     async def api_list_audio_kits(req: web.Request) -> web.Response:
@@ -8389,10 +8661,13 @@ def build_app(state: StudioState) -> web.Application:
         elif not prompt:
             raise web.HTTPBadRequest(text="Provide a non-empty prompt or text")
 
+        if "allow_procedural_fallback" in body and type(body["allow_procedural_fallback"]) is not bool:
+            raise web.HTTPBadRequest(text="allow_procedural_fallback must be a boolean")
         try:
             kit = await asyncio.to_thread(
                 audio_kit.create_audio_kit,
                 AUDIO_KITS_ROOT,
+                allow_procedural_fallback=bool(body.get('allow_procedural_fallback', False)),
                 name=name,
                 prompt=prompt,
                 kit_id=str(raw_kid).strip() if raw_kid is not None and str(raw_kid).strip() else None,
@@ -9772,6 +10047,8 @@ def build_app(state: StudioState) -> web.Application:
         seed = _parse_int_arg(body.get("seed"), 21701, "seed")
         tier = str(body.get("tier") or "fast8").strip().lower()
         anim_mode = str(body.get("animMode") or body.get("anim_mode") or kit.get("anim_mode") or "fast_procedural").strip().lower()
+        if anim_mode not in directional_character.ALLOWED_ANIM_MODES:
+            raise web.HTTPBadRequest(text=f"Unsupported anim_mode {anim_mode!r}; no procedural fallback is permitted")
         ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
         job_id, job_dir = _unique_job_id(f"{ts}_dir_{directional_character.sanitize_slug(kid)}_{direction}")
         placeholder_manifest = job_dir / "manifest.json"
@@ -9791,7 +10068,7 @@ def build_app(state: StudioState) -> web.Application:
                 "--only-directions", direction,
                 "--seed", str(seed),
                 "--tier", tier if tier in {"fast8", "pbr20"} else "fast8",
-                "--anim-mode", anim_mode if anim_mode in directional_character.ALLOWED_ANIM_MODES else "fast_procedural",
+                "--anim-mode", anim_mode,
                 "--job-id", job_id,
                 "--summary-out", str(summary_path),
             ],
@@ -10569,7 +10846,7 @@ def build_app(state: StudioState) -> web.Application:
         if body.get("pixelColors") is not None:
             data["pixelColors"] = _clamp_int("pixelColors", 48, 8, 256)
         PROFILES_DIR.mkdir(parents=True, exist_ok=True)
-        prof_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        resource_locks.atomic_write_json(prof_path, data)
         profiles = await asyncio.to_thread(_list_profiles)
         await state.broadcast("profiles_list", profiles)
         return web.json_response({"ok": True, "file": file_name, "profile": data})
@@ -10826,6 +11103,7 @@ def build_app(state: StudioState) -> web.Application:
         await asyncio.to_thread(_reconcile_orphan_kits_sync, state.queue_items)
         state.http = aiohttp.ClientSession()
         state.tasks.append(asyncio.create_task(state.telemetry_loop()))
+        state.tasks.append(asyncio.create_task(state.diagnostics_loop()))
         state.tasks.append(asyncio.create_task(state.comfy_ws_loop()))
         state.tasks.append(asyncio.create_task(state.queue_worker_loop()))
         if not state.queue_paused and any(it.get("status") == "queued" for it in state.queue_items):
@@ -10834,6 +11112,7 @@ def build_app(state: StudioState) -> web.Application:
     async def on_cleanup(_app: web.Application) -> None:
         for t in state.tasks:
             t.cancel()
+        await asyncio.gather(*state.tasks, return_exceptions=True)
         await state._terminate_warm_worker()
         if state.http:
             await state.http.close()

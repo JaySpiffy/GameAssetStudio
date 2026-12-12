@@ -181,10 +181,10 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-async def _run_with_mcp(coro_fn):
+async def _run_with_mcp(coro_fn, profile='full'):
     params = StdioServerParameters(
         command=sys.executable,
-        args=[str(MCP_SCRIPT)],
+        args=[str(MCP_SCRIPT), '--profile', profile],
         env={**os.environ, "GAME_ASSET_STUDIO_URL": STUDIO_URL},
     )
     async with stdio_client(params) as (read, write):
@@ -198,6 +198,20 @@ async def _call_tool(session: ClientSession, name: str, args: dict | None = None
     txt = "".join(c.text for c in res.content if getattr(c, "type", None) == "text")
     data = json.loads(txt) if txt.strip() else {}
     return bool(res.isError), data
+
+
+def test_full_and_slim_real_stdio_dispatch_parity():
+    async def scenario(profile):
+        async def calls(session):
+            if profile == 'slim':
+                err, discovery = await _call_tool(session, 'discover_studio_tools', {'query':'list_audio_kits'})
+                assert not err and discovery['tools'][0]['name'] == 'list_audio_kits'
+                return await _call_tool(session, 'call_studio_tool', {'tool_name':'list_audio_kits', 'arguments':{}})
+            return await _call_tool(session, 'list_audio_kits')
+        return await _run_with_mcp(calls, profile)
+    full = asyncio.run(scenario('full'))
+    slim = asyncio.run(scenario('slim'))
+    assert not full[0] and full == slim
 
 
 def _create_synthetic_job(job_id: str) -> Path:
@@ -244,6 +258,7 @@ def _create_synthetic_job(job_id: str) -> Path:
     anim_json = {
         "formatVersion": 1,
         "name": "test_hero_idle",
+        "motionContract": "intentional_effect",
         "spriteSheet": "test_hero_idle_sheet.png",
         "cellWidth": cw,
         "cellHeight": ch,
@@ -298,7 +313,7 @@ def test_mcp_tool_registry_and_metadata_tools() -> None:
     async def scenario(session: ClientSession):
         listed = await session.list_tools()
         names = {t.name for t in listed.tools}
-        assert names == EXPECTED_TOOLS
+        assert names >= EXPECTED_TOOLS | {"run_readiness_diagnostics"}
 
         err, st = await _call_tool(session, "get_studio_status")
         assert not err and st["profiles_count"] >= 6
@@ -1254,7 +1269,7 @@ def test_mcp_and_api_directional_character_end_to_end_lifecycle() -> None:
         assert dkit["status"] == "ready"
         assert len(dkit["directions"]) == 8
         assert len(dkit["clips"]) == 16
-        assert dkit["qa_summary"]["flagged_count"] == 0
+        assert "procedural_motion_not_articulated" in dkit["qa_summary"]["flags"]
 
         lerr, lst = await _call_tool(session, "list_directional_characters", {"project_id": pid})
         assert not lerr and any(x["id"] == kid for x in lst["directional_kits"])

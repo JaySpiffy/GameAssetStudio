@@ -10,12 +10,16 @@ import signal
 import sys
 from typing import Any, Callable
 import urllib.request
+import urllib.error
+
+
 
 STUDIO_ROOT = Path(__file__).resolve().parent.parent
 if str(STUDIO_ROOT) not in sys.path:
     sys.path.insert(0, str(STUDIO_ROOT))
 
 from studio_runtime import audio_kit, audio_post, audio_qa, resource_locks, voice_identity  # noqa: E402
+from studio_runtime.log_summary import _redact_log_line
 
 _PROCEDURAL_ENGINES = {"procedural_synth", "procedural_vo", "procedural_music"}
 
@@ -28,9 +32,14 @@ def default_http_post_json(url: str, payload: dict[str, Any], timeout_s: float =
         headers={"Content-Type": "application/json"},
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=timeout_s) as resp:
-        raw = resp.read().decode("utf-8", errors="replace")
-        return json.loads(raw) if raw.strip() else {}
+    try:
+        with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            return json.loads(raw) if raw.strip() else {}
+    except urllib.error.HTTPError as exc:
+        from studio_runtime.runtime_diagnostics import _redact_log_line
+        detail = _redact_log_line(exc.read(4096).decode('utf-8', errors='replace'))
+        raise RuntimeError(f'Audio HTTP {exc.code}: {detail}') from exc
 
 
 def _stage(name: str, detail: str = "") -> None:
@@ -46,7 +55,7 @@ def run_audio_kit_generation(
     audio_url: str = "http://studio-audio:8192",
     comfy_url: str = "http://comfyui:8188",
     offline: bool = False,
-    allow_procedural_fallback: bool = True,
+    allow_procedural_fallback: bool | None = None,
     http_post_fn: Callable[[str, dict[str, Any], float], dict[str, Any]] = default_http_post_json,
 ) -> dict[str, Any]:
     """Run one audio kit generation (SFX, VO, or Music) with GPU mutual exclusion + DSP + Audio QA."""
@@ -67,7 +76,9 @@ def run_audio_kit_generation(
         kit = audio_kit.save_audio_kit_raw(audio_kits_root, kit)
 
     category = str(kit.get("category") or "sfx").strip().lower()
-    engine = str(kit.get("engine") or "stable_audio_open_small").strip().lower()
+    engine = str(kit.get("requested_engine") or kit.get("engine") or "stable_audio_open_small").strip().lower()
+    if allow_procedural_fallback is None:
+        allow_procedural_fallback = bool(kit.get('allow_procedural_fallback', False))
     use_gpu_http = (not offline) and bool(kit.get("generate_gpu", True)) and engine not in _PROCEDURAL_ENGINES
     cues = list(kit.get("cues") or [])
     variants = max(1, min(8, int(kit.get("variants") or 1)))
@@ -85,6 +96,7 @@ def run_audio_kit_generation(
 
     used_engines: list[str] = []
     generated_takes: list[dict[str, Any]] = []
+    fallbacks: list[dict[str, Any]] = []
     audio_base = audio_url.rstrip("/")
     comfy_base = comfy_url.rstrip("/")
 
@@ -104,10 +116,15 @@ def run_audio_kit_generation(
     try:
         if use_gpu_http:
             _stage("free_comfy", f"Requesting ComfyUI VRAM release at {comfy_base}/free")
-            try:
-                http_post_fn(f"{comfy_base}/free", {"unload_models": True, "free_memory": True}, 10.0)
-            except Exception as exc:
-                print(f"WARN: ComfyUI /free best-effort notice: {exc}", flush=True)
+            from studio_runtime.execution_policy import gpu_first_enabled, release_comfy
+            if gpu_first_enabled() and os.environ.get('STUDIO_CPU_ONLY') != '1':
+                from scripts.studio import http_json
+                release_comfy(http_json, comfy_base)
+            else:
+                try:
+                    http_post_fn(f"{comfy_base}/free", {"unload_models": True, "free_memory": True}, 10.0)
+                except Exception as exc:
+                    print(f"WARN: ComfyUI /free best-effort notice: {_redact_log_line(str(exc))[:1000]}", flush=True)
 
         _stage("generate_audio", f"category={category} engine={engine} cues={len(cues)} variants={variants}")
         for cue_idx, cue in enumerate(cues):
@@ -122,6 +139,8 @@ def run_audio_kit_generation(
             cue_seed = base_seed + cue_idx * 100
             is_last = (cue_idx == len(cues) - 1)
             cue_engine = fallback_engine if (offline or engine in _PROCEDURAL_ENGINES) else engine
+            expected_engine = engine
+            fallback_reason = ''
 
             c_voice_id = str(cue.get("voice_id") or kit.get("voice_id") or "").strip()
             voice_obj = voice_identity.get_voice_identity(voices_root, c_voice_id) if c_voice_id else None
@@ -136,9 +155,13 @@ def run_audio_kit_generation(
                         cand = voice_identity.safe_voice_asset_path(voices_root, c_voice_id, str(voice_obj["reference_wav_rel"]))
                         if cand.is_file():
                             ref_wav_abs = str(cand)
+                    # Existing locked VoiceDesign identities intentionally render via
+                    # the clone engine; this is the established anchor workflow.
+                    if engine == 'qwen3_tts_voicedesign' and ref_wav_abs:
+                        expected_engine = 'qwen3_tts_clone'
                     req_body = {
                         "text": cprompt,
-                        "engine": engine,
+                        "engine": expected_engine,
                         "voice_description": str(cue.get("voice_description") or (voice_obj or {}).get("voice_description") or ""),
                         "speaker_preset": str(cue.get("speaker_preset") or (voice_obj or {}).get("speaker_preset") or "Ryan"),
                         "language": str(cue.get("language") or (voice_obj or {}).get("language") or "English"),
@@ -191,17 +214,37 @@ def run_audio_kit_generation(
                     }
                 try:
                     resp = http_post_fn(f"{audio_base}{endpoint}", req_body, 240.0)
+                    if not resp.get('ok', True):
+                        raise RuntimeError(str(resp.get('error') or 'Audio backend rejected the request'))
                     raw_files = list(resp.get("files") or [])
-                    if resp.get("engine"):
-                        cue_engine = str(resp["engine"])
+                    identities = {str(record.get(key) or '').strip().lower()
+                                  for record in [resp, *raw_files] for key in ('engine', 'actual_engine')}
+                    identities.discard('')
+                    if len(identities) != 1 or not identities.issubset(audio_kit.ENGINE_LICENSE_TIERS):
+                        raise RuntimeError('Audio backend returned missing, conflicting or unknown engine identity')
+                    cue_engine = identities.pop()
+                    fallback_reason = _redact_log_line(str(resp.get('fallback_reason') or next((f.get('fallback_reason') for f in raw_files if f.get('fallback_reason')), '')))[:1000]
+                    if not raw_files:
+                        raise RuntimeError('Audio backend returned no audio files')
+                    if fallback_reason and cue_engine == expected_engine:
+                        raise RuntimeError(f'Audio backend reported fallback without identifying the substituted engine: {fallback_reason}')
+                    if cue_engine != expected_engine:
+                        if cue_engine != fallback_engine:
+                            raise RuntimeError(f'Backend substituted an unrequested non-procedural engine: {cue_engine}')
+                        fallback_reason = fallback_reason or f'Backend substituted {cue_engine} for {expected_engine}'
+                        if not allow_procedural_fallback:
+                            raise RuntimeError(f'Requested {expected_engine}, received {cue_engine}: {fallback_reason}')
                 except Exception as exc:
                     if not allow_procedural_fallback:
                         raise
-                    print(f"WARN: studio-audio unavailable ({exc}); falling back to {fallback_engine}", flush=True)
+                    fallback_reason = _redact_log_line(str(exc))[:1000]
+                    print(f"WARN: studio-audio unavailable ({fallback_reason}); falling back to {fallback_engine}", flush=True)
                     cue_engine = fallback_engine
                     raw_files = []
 
             if not raw_files:
+                if use_gpu_http and not allow_procedural_fallback:
+                    raise RuntimeError('Selected audio engine produced no files; fallback is disabled')
                 cue_engine = fallback_engine
                 for v in range(variants):
                     vseed = cue_seed + v
@@ -226,7 +269,11 @@ def run_audio_kit_generation(
                     raw_files.append({"variant": v + 1, "seed": vseed, "raw_wav_path": str(rp), "duration_s": round(arr.shape[0] / float(sr_raw), 3)})
 
             used_engines.append(cue_engine)
-            cue_lic = audio_kit.ENGINE_LICENSE_TIERS.get(cue_engine, audio_kit.ENGINE_LICENSE_TIERS["procedural_synth"])
+            if cue_engine != expected_engine:
+                fallback_reason = fallback_reason or ('Explicit offline/procedural mode' if offline or not use_gpu_http else 'Backend engine substitution')
+                fallbacks.append({'cue_id':cue_id,'requested_engine':engine,'actual_engine':cue_engine,'reason':fallback_reason})
+                _stage('fallback', f'{engine} -> {cue_engine}: {fallback_reason}')
+            cue_lic = audio_kit.ENGINE_LICENSE_TIERS[cue_engine]
 
             _stage("postprocess_qa", f"cue={cue_id} takes={len(raw_files)}")
             for fitem in raw_files:
@@ -251,6 +298,10 @@ def run_audio_kit_generation(
                     loop=cloop,
                 )
                 take_id = f"{cue_id}_v{v_num}"
+                if cue_engine != expected_engine:
+                    qa_res['delivery_matches_request'] = False
+                    qa_res['recommendation'] = 'review'
+                    qa_res.setdefault('issues', []).append('Requested engine was substituted; review fallback reason')
                 wav_rel = out_wav.relative_to(kit_dir).as_posix()
                 ogg_rel = out_ogg.relative_to(kit_dir).as_posix() if dsp_res.get("ogg_ok") and out_ogg.is_file() else None
                 play_rel = ogg_rel or wav_rel
@@ -262,6 +313,10 @@ def run_audio_kit_generation(
                     "variant": v_num,
                     "seed": v_seed,
                     "engine": cue_engine,
+                    "requested_engine": engine,
+                    "effective_requested_engine": expected_engine,
+                    "actual_engine": cue_engine,
+                    "fallback_reason": fallback_reason or None,
                     "license_tier": cue_lic["license_tier"],
                     "dsp_preset": cdsp,
                     "loop": cloop,
@@ -298,18 +353,23 @@ def run_audio_kit_generation(
             worst_eng = max(
                 used_engines,
                 key=lambda e: _tier_rank.get(
-                    audio_kit.ENGINE_LICENSE_TIERS.get(e, audio_kit.ENGINE_LICENSE_TIERS["procedural_synth"])["license_tier"],
+                    audio_kit.ENGINE_LICENSE_TIERS[e]["license_tier"],
                     0,
                 ),
             )
         else:
             worst_eng = fallback_engine
-        lic = audio_kit.ENGINE_LICENSE_TIERS.get(worst_eng, audio_kit.ENGINE_LICENSE_TIERS["procedural_synth"])
+        lic = audio_kit.ENGINE_LICENSE_TIERS[worst_eng]
         with resource_locks.resource_lock(f"audio_kit:{kit_id}"):
             fresh = audio_kit.get_audio_kit(audio_kits_root, kit_id) or kit
             fresh["status"] = "ready"
             fresh["error"] = None
             fresh["engine"] = worst_eng
+            fresh['requested_engine'] = engine
+            fresh['actual_engines'] = sorted(set(used_engines))
+            fresh['fallback_used'] = bool(fallbacks)
+            fresh['fallbacks'] = fallbacks
+            fresh['delivery_status'] = 'fallback' if fallbacks else 'requested_engine'
             fresh["license_tier"] = lic["license_tier"]
             fresh["license_note"] = lic["license_note"]
             fresh["takes"] = generated_takes
@@ -320,7 +380,7 @@ def run_audio_kit_generation(
         with resource_locks.resource_lock(f"audio_kit:{kit_id}"):
             fresh = audio_kit.get_audio_kit(audio_kits_root, kit_id) or kit
             fresh["status"] = "failed"
-            fresh["error"] = str(exc)
+            fresh["error"] = _redact_log_line(str(exc))[:1000]
             audio_kit.save_audio_kit_raw(audio_kits_root, fresh)
         raise
     finally:
@@ -332,9 +392,19 @@ def run_audio_kit_generation(
         if use_gpu_http:
             _stage("unload_audio", f"Ensuring audio GPU unload at {audio_base}/unload")
             try:
-                http_post_fn(f"{audio_base}/unload", {}, 10.0)
-            except Exception:
-                pass
+                released = http_post_fn(f"{audio_base}/unload", {}, 10.0)
+                from studio_runtime.execution_policy import gpu_first_enabled, MemoryReleaseError
+                if gpu_first_enabled() and not released.get('release_verified', False):
+                    raise MemoryReleaseError('Audio service did not verify release; enable the shared candidate policy in both services')
+            except Exception as exc:
+                from studio_runtime.execution_policy import gpu_first_enabled
+                if gpu_first_enabled():
+                    with resource_locks.resource_lock(f"audio_kit:{kit_id}"):
+                        fresh = audio_kit.get_audio_kit(audio_kits_root, kit_id) or kit
+                        fresh['status'] = 'failed'
+                        fresh['error'] = 'Audio release failed: ' + _redact_log_line(str(exc))[:900]
+                        audio_kit.save_audio_kit_raw(audio_kits_root, fresh)
+                    raise
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -361,6 +431,8 @@ def main(argv: list[str] | None = None) -> int:
         help="ComfyUI URL for /free mutual-exclusion handshake",
     )
     parser.add_argument("--offline", action="store_true", help="Use local deterministic procedural synthesis")
+    parser.add_argument('--allow-procedural-fallback', action='store_true', default=None,
+                        help='Opt in to explicitly reported procedural substitutes')
     parser.add_argument(
         "--no-procedural-fallback",
         action="store_true",
@@ -375,7 +447,7 @@ def main(argv: list[str] | None = None) -> int:
         audio_url=args.audio_url,
         comfy_url=args.comfy_url,
         offline=bool(args.offline),
-        allow_procedural_fallback=not bool(args.no_procedural_fallback),
+        allow_procedural_fallback=False if args.no_procedural_fallback else args.allow_procedural_fallback,
     )
     return 0
 

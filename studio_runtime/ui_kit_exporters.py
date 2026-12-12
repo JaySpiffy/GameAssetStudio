@@ -1454,7 +1454,7 @@ def export_ui_kit_pack(
     res_root = export_formats.normalize_godot_res_root(godot_res_root, slug) if engine == "godot4" else None
 
     packs_root.mkdir(parents=True, exist_ok=True)
-    pack_dir = (packs_root / pack_id).resolve()
+    pack_dir = export_formats.pack_directory(packs_root / pack_id)
     pack_dir.mkdir(parents=True, exist_ok=True)
 
     exported_rel_map: dict[str, str] = {}

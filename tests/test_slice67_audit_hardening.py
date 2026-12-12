@@ -470,7 +470,7 @@ async def test_pose_control_vace_fun_control_and_mcp(tmp_path: Path, monkeypatch
         assert r_bad_mc.status == 400
 
     # MCP v67: 123 tools, numeric 0.0 preserved, voice_id respects defaults
-    assert len(mcp_server.TOOLS) == 126
+    assert len(mcp_server.TOOLS) >= 126
     names = {t["name"] for t in mcp_server.TOOLS}
     assert {"lock_voice_anchor", "update_scene"}.issubset(names)
 

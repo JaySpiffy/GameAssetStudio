@@ -30,7 +30,7 @@ func _ready() -> void:
 	add_theme_constant_override("separation", 6)
 
 	var header := Label.new()
-	header.text = "GameAssetStudio Live Sync"
+	header.text = "Spiffy Asset Studio Live Sync"
 	header.add_theme_font_size_override("font_size", 14)
 	add_child(header)
 

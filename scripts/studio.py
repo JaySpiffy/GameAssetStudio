@@ -88,13 +88,22 @@ def prepare_reference_image(
 
 
 def http_json(url: str, data: dict | None = None, timeout: int = 120) -> dict:
+    if data is not None and url.rstrip('/').endswith('/prompt'):
+        from studio_runtime.execution_policy import gpu_first_enabled, release_host_cutout
+        if gpu_first_enabled():
+            release_host_cutout()
     req = urllib.request.Request(url)
     body = None
     if data is not None:
         body = json.dumps(data).encode("utf-8")
         req.add_header("Content-Type", "application/json")
     with urllib.request.urlopen(req, data=body, timeout=timeout) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+        raw = resp.read()
+        # ComfyUI acknowledges POST /free with HTTP 200 and an empty body.
+        # The caller still has to verify that the queued unload has completed.
+        if data is not None and url.rstrip("/").endswith("/free") and not raw.strip():
+            return {}
+        return json.loads(raw.decode("utf-8"))
 
 
 def upload_image(base_url: str, image_path: Path, upload_name: str) -> str:
@@ -848,6 +857,40 @@ def _import_runtime_module(mod_name: str):
     return __import__(f"studio_runtime.{mod_name}", fromlist=[mod_name])
 
 
+def _pose_fit_factors(job: dict) -> dict[Path, float]:
+    """Match the apparent size of transparent contact poses before Wan interpolates.
+
+    Fit the largest pose first. Aim for similar projected ink area without
+    assuming that a crouch, turn or collapse should retain its original height.
+    Use a single factor per path across joins and both halves of a recovery.
+    """
+    if (not job.get("canonical_scale") or job.get("fixed_scale") is not None
+            or job.get("pack_action") not in ("attack", "hurt", "walk", "walk_cycle", "run")
+            or job.get("video_backend") != "wan2.2"):
+        return {}
+    paths = {seg[key] for seg in job["segments"] for key in ("start_path", "end_path")
+             if seg.get(key) is not None}
+    if len(paths) < 2:
+        return {}
+    sizes = {}
+    for path in paths:
+        with Image.open(path) as im:
+            alpha = im.convert("RGBA").getchannel("A")
+        box = alpha.getbbox()
+        if not box or alpha.getextrema()[0] > 0:
+            return {}
+        w, h = box[2] - box[0], box[3] - box[1]
+        area = float(np.asarray(alpha, dtype=np.uint8).sum()) / 255.0
+        if area < max(64, w * h * .08):
+            return {}
+        sizes[path] = math.sqrt(area) * min(job["width"] / w, job["height"] / h)
+    target = min(sizes.values())
+    # Leave small differences alone. Severe outliers may be partial masks.
+    if not 1.10 < max(sizes.values()) / target <= 1.6:
+        return {}
+    return {path: max(.70, target / size) for path, size in sizes.items()}
+
+
 def prepare_anim_frame(
     src_path: Path,
     width: int,
@@ -856,6 +899,7 @@ def prepare_anim_frame(
     anchor: str = "bottom-center",
     margin_ratio: float = 0.10,
     pixel_crisp: bool = False,
+    fit_factor: float = 1.0,
 ) -> Image.Image:
     """Composite sprite cleanly onto matte background for Wan 2.2 FLF2V conditioning."""
     with Image.open(src_path) as im:
@@ -866,7 +910,7 @@ def prepare_anim_frame(
 
     max_w = max(16, int(width * (1.0 - 2.0 * margin_ratio)))
     max_h = max(16, int(height * (1.0 - 2.0 * margin_ratio)))
-    scale = min(max_w / float(max(1, rgba.width)), max_h / float(max(1, rgba.height)))
+    scale = fit_factor * min(max_w / float(max(1, rgba.width)), max_h / float(max(1, rgba.height)))
     nw = max(1, int(round(rgba.width * scale)))
     nh = max(1, int(round(rgba.height * scale)))
     if pixel_crisp:
@@ -885,15 +929,29 @@ def prepare_anim_frame(
 
 
 def _discover_wan_clip_vision_model() -> str | None:
-    """Return available local CLIPVision checkpoint filename for Wan 2.2 (preferring clip_vision_h), or None."""
+    """Return a Wan 2.2-compatible CLIP-H vision checkpoint filename, or None.
+
+    Explicitly ignores unrelated vision encoders stored in ``models/clip_vision``
+    (such as non-CLIP encoders), which lack penultimate
+    CLIP hidden states and crash ComfyUI's ``CLIPVisionEncode`` node.
+    """
     cv_dir = STUDIO_ROOT / "models" / "clip_vision"
     if not cv_dir.is_dir():
         return None
     files = sorted(p.name for p in cv_dir.iterdir() if p.is_file() and p.suffix.lower() == ".safetensors")
     if not files:
         return None
-    pref = next((f for f in files if "clip_vision_h" in f.lower()), None)
-    return pref or files[0]
+    compat_tokens = ("clip_vision_h", "clip-vit-h", "clip_vit_h", "clip_h", "open_clip")
+    incompatible_tokens = ("dino", "siglip", "trellis")
+    eligible = [
+        f for f in files
+        if any(tok in f.lower() for tok in compat_tokens)
+        and not any(bad in f.lower() for bad in incompatible_tokens)
+    ]
+    if not eligible:
+        return None
+    pref = next((f for f in eligible if "clip_vision_h" in f.lower()), None)
+    return pref or eligible[0]
 
 
 def _build_wan22_conditioning_and_latent(
@@ -1030,6 +1088,24 @@ def _build_wan22_unet_stage(
     return out_ref
 
 
+def _wire_wan_decode(graph: dict, samples: list, prefix: str) -> None:
+    """Preserve the default decoder; opt-in diagnostics retain an identical final latent."""
+    from studio_runtime.execution_policy import gpu_first_enabled
+    mode = os.environ.get("STUDIO_WAN_DECODE_MODE", "gpu_first" if gpu_first_enabled() else "tiled").strip().lower()
+    if mode not in {"tiled", "full", "full_cpu_strict", "gpu_first"}:
+        raise ValueError("STUDIO_WAN_DECODE_MODE must be tiled, full, full_cpu_strict or gpu_first")
+    inputs = {"samples": samples, "vae": ["39", 0]}
+    if mode == "tiled":
+        # temporal_size >= clip length so short clips decode in one temporal chunk. With 16, 17-21 frame clips
+        # blended a second chunk in at frames ~12-16, producing a dark/green flash on moving creatures.
+        inputs.update(tile_size=512, overlap=64, temporal_size=64, temporal_overlap=4)
+    decoder = {"tiled": "VAEDecodeTiled", "full": "VAEDecode", "full_cpu_strict": "StudioStrictCPUVAEDecode", "gpu_first": "StudioSequentialVAEDecode"}[mode]
+    graph["8"] = {"class_type": decoder, "inputs": inputs}
+    if os.environ.get("STUDIO_WAN_SAVE_FINAL_LATENT") == "1":
+        graph["studio_final_latent"] = {"class_type": "SaveLatent", "inputs": {
+            "samples": samples, "filename_prefix": prefix + "_final"}}
+
+
 def build_wan22_video_prompt(
     start_name: str,
     end_name: str | None,
@@ -1115,17 +1191,7 @@ def build_wan22_video_prompt(
             "return_with_leftover_noise": "disable",
         },
     }
-    graph["8"] = {
-        "class_type": "VAEDecodeTiled",
-        "inputs": {
-            "samples": ["58", 0],
-            "vae": ["39", 0],
-            "tile_size": 512,
-            "overlap": 64,
-            "temporal_size": 16,
-            "temporal_overlap": 4,
-        },
-    }
+    _wire_wan_decode(graph, ["58", 0], prefix)
     graph["9"] = {"class_type": "SaveImage", "inputs": {"images": ["8", 0], "filename_prefix": prefix}}
     return graph
 
@@ -1272,17 +1338,7 @@ def build_wan22_phase_low_prompt(
             "return_with_leftover_noise": "disable",
         },
     }
-    graph["8"] = {
-        "class_type": "VAEDecodeTiled",
-        "inputs": {
-            "samples": ["58", 0],
-            "vae": ["39", 0],
-            "tile_size": 512,
-            "overlap": 64,
-            "temporal_size": 16,
-            "temporal_overlap": 4,
-        },
-    }
+    _wire_wan_decode(graph, ["58", 0], prefix)
     graph["9"] = {"class_type": "SaveImage", "inputs": {"images": ["8", 0], "filename_prefix": prefix}}
     return graph
 
@@ -1400,17 +1456,7 @@ def build_wan22_fun_control_prompt(
             "return_with_leftover_noise": "disable",
         },
     }
-    graph["8"] = {
-        "class_type": "VAEDecodeTiled",
-        "inputs": {
-            "samples": ["58", 0],
-            "vae": ["39", 0],
-            "tile_size": 512,
-            "overlap": 64,
-            "temporal_size": 16,
-            "temporal_overlap": 4,
-        },
-    }
+    _wire_wan_decode(graph, ["58", 0], prefix)
     graph["9"] = {"class_type": "SaveImage", "inputs": {"images": ["8", 0], "filename_prefix": prefix}}
     return graph
 
@@ -1546,17 +1592,7 @@ def build_wan22_fun_control_phase_low_prompt(
             "return_with_leftover_noise": "disable",
         },
     }
-    graph["8"] = {
-        "class_type": "VAEDecodeTiled",
-        "inputs": {
-            "samples": ["58", 0],
-            "vae": ["39", 0],
-            "tile_size": 512,
-            "overlap": 64,
-            "temporal_size": 16,
-            "temporal_overlap": 4,
-        },
-    }
+    _wire_wan_decode(graph, ["58", 0], prefix)
     graph["9"] = {"class_type": "SaveImage", "inputs": {"images": ["8", 0], "filename_prefix": prefix}}
     return graph
 
@@ -1630,17 +1666,7 @@ def build_wan_vace_prompt(
             "denoise": 1.0,
         },
     }
-    graph["8"] = {
-        "class_type": "VAEDecodeTiled",
-        "inputs": {
-            "samples": ["57", 0],
-            "vae": ["39", 0],
-            "tile_size": 512,
-            "overlap": 64,
-            "temporal_size": 16,
-            "temporal_overlap": 4,
-        },
-    }
+    _wire_wan_decode(graph, ["57", 0], prefix)
     graph["9"] = {"class_type": "SaveImage", "inputs": {"images": ["8", 0], "filename_prefix": prefix}}
     return graph
 
@@ -1803,7 +1829,11 @@ def cutout_black_flood(raw_path: Path, out_path: Path, export_size: int = 256, p
     return out_path
 
 
-def free_comfy_memory(base_url: str, unload_models: bool = False, force_gc: bool = False) -> None:
+def free_comfy_memory(base_url: str, unload_models: bool = False, force_gc: bool = False) -> bool | None:
+    from studio_runtime.execution_policy import gpu_first_enabled, release_comfy
+    if unload_models and gpu_first_enabled() and os.environ.get('STUDIO_CPU_ONLY') != '1':
+        release_comfy(http_json, base_url)
+        return True
     try:
         http_json(
             f"{base_url}/free",
@@ -1811,39 +1841,90 @@ def free_comfy_memory(base_url: str, unload_models: bool = False, force_gc: bool
             timeout=10,
         )
         if unload_models:
-            # ComfyUI processes `/free` flags asynchronously on its worker loop; wait briefly so CUDA cache
-            # actually releases before host/container BiRefNet (`onnxruntime-gpu`) allocates VRAM.
-            free_mb = get_comfy_free_vram_mb(base_url)
-            if free_mb is not None and free_mb < 9000.0:
-                deadline = time.perf_counter() + 3.0
-                while time.perf_counter() < deadline:
-                    time.sleep(0.15)
-                    cur_free = get_comfy_free_vram_mb(base_url)
-                    if cur_free is None or cur_free >= 9000.0:
-                        break
-    except Exception:
-        pass
+            return _wait_for_comfy_unload(base_url)
+    except (OSError, ValueError, RuntimeError) as exc:
+        print(f"[Studio] ComfyUI memory release was not confirmed ({type(exc).__name__}).")
+        return False
 
 
-def get_comfy_free_vram_mb(base_url: str) -> float | None:
-    """Query ComfyUI /system_stats for free VRAM in MiB, or None if unavailable."""
+def _comfy_vram_mb(base_url: str) -> tuple[float, float | None] | None:
+    """Return free memory outside Torch's pool and total Torch reservations."""
     try:
         stats = http_json(f"{base_url.rstrip('/')}/system_stats", timeout=2)
         for dev in stats.get("devices") or ():
             total = int(dev.get("vram_total") or 0)
             free = int(dev.get("vram_free") or 0)
-            if total > 0 and 0 <= free <= total:
-                return round(free / (1024.0 * 1024.0), 1)
-    except Exception:
+            cached = int(dev.get("torch_vram_free") or 0)
+            reserved = dev.get("torch_vram_total")
+            if total > 0 and 0 <= cached <= free <= total:
+                mib = 1024 ** 2
+                return (free - cached) / mib, None if reserved is None else int(reserved) / mib
+    except (OSError, ValueError, RuntimeError, TypeError, AttributeError):
         pass
     return None
 
 
-def _should_unload_for_birefnet(base_url: str, min_free_mb: int = 9600) -> bool:
-    """Return True only when ComfyUI lacks enough headroom (~9.4 GiB peak) to co-run BiRefNet safely."""
-    free_mb = get_comfy_free_vram_mb(base_url)
-    if free_mb is None:
+def get_comfy_free_vram_mb(base_url: str) -> float | None:
+    """Memory currently usable by a separate process, excluding Torch cache."""
+    sample = _comfy_vram_mb(base_url)
+    return None if sample is None else round(sample[0], 1)
+
+
+def _wait_for_comfy_unload(base_url: str, timeout_s: float = 30.0) -> bool | None:
+    # /free only queues an unload. On WSL the old model may stay resident for
+    # several seconds, even when /system_stats reports ample reclaimable cache.
+    deadline = time.monotonic() + timeout_s
+    retry_at = time.monotonic() + 10.0
+    retried = False
+    misses = 0
+    previous_free = None
+    observed_device = False
+    while True:
+        sample = _comfy_vram_mb(base_url)
+        if sample is None:
+            # The stats endpoint can time out briefly during the actual unload.
+            misses += 1
+            previous_free = None
+            if misses >= 5 and not observed_device:
+                return None  # Backends without device statistics retain their legacy behaviour.
+        else:
+            observed_device = True
+            misses = 0
+            free, reserved = sample
+            ready = free >= 10240 if reserved is None else reserved <= 256
+            # On WSL, physical memory can still be draining after the allocator releases it.
+            if ready and previous_free is not None and abs(free - previous_free) <= 128:
+                return True
+            previous_free = free if ready else None
+            # ComfyUI consumes /free on its worker loop. A notification can arrive
+            # between handling a prompt and sleeping on an empty queue. Wake it
+            # once more only if a model is still resident and the queue is idle.
+            if (not retried and reserved is not None and reserved > 256
+                    and retry_at <= time.monotonic() < deadline):
+                retried = True
+                try:
+                    url = base_url.rstrip("/")
+                    queue = http_json(f"{url}/queue", timeout=2)
+                    if isinstance(queue, dict) and queue.get("queue_running") == [] and queue.get("queue_pending") == []:
+                        http_json(f"{url}/free", data={"unload_models": True, "free_memory": True}, timeout=3)
+                        print("[Studio] Retried model release on idle ComfyUI worker.")
+                except (OSError, ValueError, RuntimeError):
+                    pass  # The original unload may still finish. Keep checking the device.
+        if time.monotonic() >= deadline:
+            print("[Studio] ComfyUI model release did not settle before the timeout.")
+            return False
+        time.sleep(0.2)
+
+
+def _should_unload_for_birefnet(base_url: str, min_free_mb: int = 10240) -> bool:
+    """Release previous models before creating a fresh CUDA cutout session."""
+    from studio_runtime.execution_policy import gpu_first_enabled
+    if gpu_first_enabled():
         return True
+    sample = _comfy_vram_mb(base_url)
+    if sample is None:
+        return True
+    free_mb, reserved = sample
     if _host_has_onnxruntime():
         try:
             bc, _ = _load_runtime_modules()
@@ -1851,7 +1932,7 @@ def _should_unload_for_birefnet(base_url: str, min_free_mb: int = 9600) -> bool:
                 return free_mb < 2000.0
         except Exception:
             pass
-    return free_mb < float(min_free_mb)
+    return free_mb < float(min_free_mb) or (reserved is not None and reserved > 256)
 
 
 def _host_has_onnxruntime() -> bool:
@@ -1864,6 +1945,30 @@ def _host_has_onnxruntime() -> bool:
 
 def _host_birefnet_model() -> Path:
     return STUDIO_ROOT / "models" / "birefnet" / "BiRefNet-general-epoch_244.onnx"
+
+
+def _check_decoded_animation(frames_dir: Path, name: str) -> None:
+    """Reject a completely black decode before opening a cutout session.
+
+    Stop scanning as soon as there is image content. An intentional fade
+    or a silhouette defined by alpha is not a failed decode.
+    """
+    count = 0
+    for path in frames_dir.iterdir():
+        if path.suffix.lower() not in {".png", ".jpg", ".jpeg"} or not path.is_file():
+            continue
+        with Image.open(path) as image:
+            if image.convert("RGB").getbbox() is not None:
+                return
+            if "A" in image.getbands() or "transparency" in image.info:
+                if image.convert("RGBA").getchannel("A").getextrema() != (255, 255):
+                    return
+        count += 1
+    if count:
+        raise ValueError(
+            f"Animation {name} returned only black frames ({count} total) before background removal. "
+            "Check the video decode in the ComfyUI log. Try another seed or frame count."
+        )
 
 
 def _load_runtime_modules():
@@ -1896,7 +2001,9 @@ def release_persistent_birefnet_session() -> None:
         if callable(rel):
             rel()
     except Exception:
-        pass
+        from studio_runtime.execution_policy import gpu_first_enabled
+        if gpu_first_enabled():
+            raise
 
 
 def _session_provider_name(session) -> str:
@@ -1963,42 +2070,13 @@ def _has_studio_sage_patch_node(base_url: str) -> bool:
     return ok
 
 
-_NON_HUMANOID_TOKENS = (
-    "quadruped",
-    "four-legged",
-    "four legged",
-    "bobcat",
-    "lynx",
-    "tortoise",
-    "turtle",
-    "drake",
-    "dragon",
-    "serpent",
-    "snake",
-    "slime",
-    "spider",
-    "wolf",
-    "fox",
-    "hound",
-    "cat",
-    "dog",
-    "horse",
-    "stag",
-    "crab",
-    "beetle",
-)
-
-
-def _is_non_humanoid_creature(prompt: str, negative: str = "") -> bool:
-    """Detect quadruped/non-biped creature sprites so auto motion_control skips human OpenPose skeletons."""
-    p_low = str(prompt or "").lower()
-    n_low = str(negative or "").lower()
-    if "humanoid" in n_low or "biped" in n_low:
+def _is_non_humanoid_creature(prompt: str, negative: str = "", body_type: str = "auto") -> bool:
+    """Respect the resolved body. Only older manifests need prompt inference."""
+    dc = _import_runtime_module("directional_character")
+    requested = str(body_type or "auto").strip().lower()
+    if requested == "auto" and re.search(r"\b(?:humanoid|biped)\b", str(negative or ""), re.I):
         return True
-    for tok in _NON_HUMANOID_TOKENS:
-        if re.search(rf"\b{re.escape(tok)}(?:s|es)?\b", p_low):
-            return True
-    return False
+    return dc.resolve_motion_body(None, prompt, "", requested, unknown="humanoid") != "humanoid"
 
 
 def _discover_qwen_controlnet_patch(base_url: str) -> str | None:
@@ -2025,6 +2103,18 @@ def _discover_qwen_controlnet_patch(base_url: str) -> str | None:
 
 
 _ACTIVE_MOTION_CONTROL_ACTIONS = ("attack", "punch", "kick", "walk", "run", "jump", "hurt", "death")
+
+
+def _anchor_wan_walk(run: dict) -> None:
+    """Close unconditioned forward strides at generation time, before packing."""
+    if (run.get("anchor_walk_loop") and run["anim_mode"] == "i2v"
+            and run.get("video_backend") == "wan2.2" and run.get("motion_control") == "auto"
+            and run["loop"] and not run["pingpong"] and not run.get("return_to_start")
+            and not run.get("end_path") and not run.get("keyframe_chain")
+            and not run.get("custom_pose_keyframes")):
+        # The packer drops the closing frame, so the first pose plays only once.
+        run["anim_mode"] = "flf2v"
+        run["end_path"] = run["start_path"]
 
 
 def _infer_motion_control_action(name: str, explicit_action: str = "", motion_control: str = "auto") -> str | None:
@@ -2218,6 +2308,7 @@ def run_wan_motion_controlled_clip(
     facing: str = "e",
     end_uploaded: str | None = None,
     motion_control: str = "auto",
+    body_type: str = "auto",
     custom_pose_keyframes: list[dict[str, Any]] | None = None,
     return_to_start: bool = True,
     easycache: float = 0.0,
@@ -2227,18 +2318,30 @@ def run_wan_motion_controlled_clip(
     sage_attention: str = "auto",
     timeout_s: int = 1800,
 ) -> tuple[list[dict], float, str]:
-    """Run pose-guided Wan 2.2 Fun Control or Wan VACE when weights are installed, else standard Wan 2.2 two-phase I2V/FLF2V."""
+    """Use available automatic control; never silently ignore explicit pose/backend requests."""
     mc_req = str(motion_control or "auto").strip().lower()
+    non_humanoid = _is_non_humanoid_creature(prompt_text, negative_text, body_type)
+    if non_humanoid and (custom_pose_keyframes or mc_req in ('fun_control', 'vace')):
+        raise ValueError('Existing pose guidance uses humanoid COCO-18 joints; this creature anatomy is unsupported. Use endpoint-conditioned animation without human pose control.')
+    if end_uploaded and custom_pose_keyframes:
+        raise ValueError('The existing pose-control path cannot combine custom keyframes with an end image. Select endpoint conditioning or pose guidance explicitly.')
     eff_sage = str(sage_attention or "none").strip().lower()
     if eff_sage in ("auto", "on", "true", "cuda_fp16", "triton") and not _has_studio_sage_patch_node(base_url):
         eff_sage = "none"
-    if mc_req == "auto" and _is_non_humanoid_creature(prompt_text, negative_text):
+    if mc_req == "auto" and non_humanoid:
         ctrl_info = {"backend": None}
     else:
         ctrl_info = _discover_wan_control_model(base_url) if mc_req not in ("none", "off", "disabled") else {"backend": None}
     backend = ctrl_info.get("backend")
     if mc_req in ("fun_control", "vace") and backend != mc_req:
-        backend = None
+        raise RuntimeError(f'Requested {mc_req} backend is unavailable; install its supported weights explicitly or select another mode. No I2V substitution was run.')
+    if custom_pose_keyframes and backend not in ('fun_control', 'vace'):
+        raise RuntimeError('Custom pose keyframes require an available compatible control backend; no unguided substitution was run.')
+    if end_uploaded and backend in ('fun_control', 'vace'):
+        if mc_req == 'auto':
+            backend = None  # Preserve the requested endpoint via the existing FLF path.
+        else:
+            raise ValueError('Explicit pose control cannot consume the supplied end image; select endpoint conditioning or pose guidance.')
 
     if backend in ("fun_control", "vace"):
         pc_mod = _import_runtime_module("pose_control")
@@ -2697,6 +2800,17 @@ def make_contact_sheet(paths: list[Path], seeds: list[int], dest_path: Path, che
     sheet.save(dest_path, "PNG")
 
 
+def _still_prefix(profile: dict, prompt: str, requested: str = "auto") -> str:
+    """Select the pose instruction per subject, including mixed still batches."""
+    default = profile.get("stylePrefix", "")
+    alternate = profile.get("creatureStylePrefix")
+    if not alternate:
+        return default
+    dc = _import_runtime_module("directional_character")
+    body = dc.resolve_motion_body(None, prompt, "", requested or "auto", unknown="humanoid")
+    return default if body == "humanoid" else alternate
+
+
 def cmd_generate(args: argparse.Namespace) -> int:
     profile: dict = {}
     if args.profile:
@@ -2719,7 +2833,7 @@ def cmd_generate(args: argparse.Namespace) -> int:
     pixel_art = args.pixel_art if args.pixel_art is not None else int(profile.get("pixelArtGrid", 0))
     pixel_colors = args.pixel_colors if args.pixel_colors is not None else int(profile.get("pixelColors", 48))
 
-    style_prefix = profile.get("stylePrefix", "")
+    style_prefix = "" if args.raw_prompt else _still_prefix(profile, args.prompt)
     full_prompt = f"{style_prefix} {args.prompt}".strip() if style_prefix and not args.raw_prompt else args.prompt
     negative_prompt = args.negative if args.negative is not None else profile.get("negativePrompt", "")
 
@@ -2867,6 +2981,19 @@ def cmd_generate(args: argparse.Namespace) -> int:
     return 0
 
 
+def _checked_video_prompt(backend: str, **kwargs):
+    """Recheck the final bound graph for each submission, including queued batch segments."""
+    adapter = video_workflow_adapters
+    selected = adapter.normalize_video_backend(backend)
+    graph, meta = adapter.build_pluggable_video_prompt(selected, **kwargs)
+    # A job's output directory may be supplied by a caller. Only trust Studio's receipt.
+    notice = adapter.h3_workflow_notice(selected, graph, STUDIO_ROOT / "output")
+    if notice:
+        meta["modelNotice"] = notice
+        meta["modelLabel"] = "MiniMax H3"
+    return graph, meta
+
+
 def cmd_animate(args: argparse.Namespace) -> int:
     if (args.frames - 1) % 4 != 0 or args.frames < 5:
         raise ValueError(f"Wan 2.2 requires --frames = 4k + 1 >= 5 (e.g. 9, 13, 17, 21, 25), got {args.frames}")
@@ -2920,6 +3047,8 @@ def cmd_animate(args: argparse.Namespace) -> int:
 
     seed = random.randint(1, 2**31 - 1) if args.seed < 0 else args.seed
     vid_backend = video_workflow_adapters.normalize_video_backend(getattr(args, "video_backend", "wan2.2"))
+    if vid_backend == "minimax_h3":
+        video_workflow_adapters.require_h3_acceptance(STUDIO_ROOT / "output")
     wf_arg = str(getattr(args, "video_workflow", "") or "").strip()
     sync_audio = bool(getattr(args, "sync_audio", True))
     explicit_src_fps = getattr(args, "source_fps", None)
@@ -2951,7 +3080,7 @@ def cmd_animate(args: argparse.Namespace) -> int:
                 inline_wf = json.loads(Path(wf_arg).read_text(encoding="utf-8"))
                 wf_id = ""
             inferred_out_root = args.out.parent.parent if args.out.parent.name == "jobs" else (STUDIO_ROOT / "output")
-            graph, adapter_meta = video_workflow_adapters.build_pluggable_video_prompt(
+            graph, adapter_meta = _checked_video_prompt(
                 vid_backend,
                 base_url=base_url,
                 start_uploaded=start_uploaded,
@@ -2988,7 +3117,7 @@ def cmd_animate(args: argparse.Namespace) -> int:
                 prompt_graph=graph,
                 bindings=(adapter_meta or {}).get("binding"),
                 source_fps=explicit_src_fps,
-                backend_name=vid_backend,
+                backend_name=(adapter_meta or {}).get("backend") or vid_backend,
             )
             frames_generated_count = int(collected["frames_count"])
             collected_src_fps = collected.get("source_fps")
@@ -3055,6 +3184,7 @@ def cmd_animate(args: argparse.Namespace) -> int:
                 download_output_image(base_url, finfo, raw_dir / f"f_{idx:04d}.png")
             frames_generated_count = len(out_files)
 
+        _check_decoded_animation(raw_dir, args.name)
         tp0 = time.perf_counter()
         host_model = STUDIO_ROOT / "models" / "birefnet" / "BiRefNet-general-epoch_244.onnx"
         common_args = [
@@ -3515,7 +3645,11 @@ def _prepare_batch_image_item(
     merged = {**defaults, **raw_item}
     prof: dict = {}
     prof_val = merged.get("profile")
-    if prof_val:
+    # An item overriding the profile must not inherit the defaults' snapshot.
+    snapshot = raw_item.get('profileSnapshot') if 'profile' in raw_item else merged.get('profileSnapshot')
+    if isinstance(snapshot, dict):
+        prof = dict(snapshot)
+    elif prof_val:
         prof_path = _resolve_manifest_path(prof_val, manifest_dir)
         if prof_path not in profile_cache:
             profile_cache[prof_path] = json.loads(prof_path.read_text(encoding="utf-8"))
@@ -3555,11 +3689,14 @@ def _prepare_batch_image_item(
     target_done = cutout_path if cutout_path is not None else raw_path
     already_exists = bool(target_done.is_file() and raw_path.is_file())
 
-    style_prefix = prof.get("stylePrefix", "")
     raw_prompt_flag = bool(merged.get("rawPrompt", False))
     prompt_body = str(merged["prompt"])
+    style_prefix = "" if raw_prompt_flag else _still_prefix(prof, prompt_body, merged.get("bodyType"))
     full_prompt = f"{style_prefix} {prompt_body}".strip() if style_prefix and not raw_prompt_flag else prompt_body
     negative_prompt = str(merged["negative"]) if merged.get("negative") is not None else str(prof.get("negativePrompt", ""))
+    if merged.get("negative") is None:
+        from studio_runtime.style_guide import subject_aware_negatives
+        negative_prompt = subject_aware_negatives(negative_prompt, prompt_body)
     refs_raw = [_resolve_manifest_path(merged[k], manifest_dir) for k in ("ref1", "ref2", "ref3") if merged.get(k)]
     hero_ref = _resolve_manifest_path(merged["heroRef"], manifest_dir) if merged.get("heroRef") else (refs_raw[0] if refs_raw else None)
     pose_role = str(merged.get("poseRole") or "").strip()
@@ -3614,7 +3751,7 @@ def _prepare_batch_image_item(
             # for horizontal rotation poses (ko_knockdown) on HUMANOID characters or explicit user-uploaded guides.
             # Auto-generated upright mannequins AND any humanoid mannequin on quadrupeds/beasts cause Qwen-Edit
             # to replace the subject with the wooden dummy silhouette instead of keeping the creature/hero intact.
-            is_non_human_pose = bool(merged.get("nonHumanoid")) or _is_non_humanoid_creature(full_prompt, negative_prompt)
+            is_non_human_pose = bool(merged.get("nonHumanoid")) or _is_non_humanoid_creature(full_prompt, negative_prompt, merged.get("bodyType", "auto"))
             is_auto_upright_guide = bool(
                 pose_guide_path.name.startswith("_pose_guide_")
                 and (pose_role.lower() != "ko_knockdown" or is_non_human_pose)
@@ -4038,7 +4175,8 @@ def _batch_run_image_group(
             print(f"[Batch:{group_name}:EncodeEdit] {len(edit_cond_map)} unique edit prompts cached in {edit_enc_s:.2f}s")
 
         if concept_items or edit_items:
-            free_comfy_memory(base_url, unload_models=True)
+            if free_comfy_memory(base_url, unload_models=True) is False:
+                raise RuntimeError("ComfyUI did not release the text encoder. Image sampling stopped to avoid overlapping GPU models. Retry after ComfyUI is idle.")
 
         if concept_items:
             # Group concept items by identical sampler configuration before micro-batching
@@ -5022,12 +5160,19 @@ def _batch_run_animations(
             "fixed_foot_y": int(merged["fixedFootY"]) if merged.get("fixedFootY") is not None else None,
             "reference_frame_path": ref_frame_path,
             "close_cyclic_loop": bool(merged.get("closeCyclicLoop", False)),
+            "closed_walk_chain": bool(
+                chained_flf2v and loop and not pingpong and merged.get("action") == "walk_cycle"
+                and keyframe_chain and (merged.get("chainReturnToStart") or keyframe_chain[-1]["path"] == start_path)
+            ),
+            "pack_action": str(merged.get("action") or ""),
+            "anchor_walk_loop": bool(merged.get("anchorWalkLoop", False)),
             "frame_durations": frame_durations,
             "clean_stray_islands": ps_mod.normalize_island_cleanup_mode(
                 merged.get("cleanStrayIslands")
                 if merged.get("cleanStrayIslands") is not None
                 else merged.get("clean_stray_islands", "auto")
             ) if ps_mod is not None else "auto",
+            "body_type": merged.get("bodyType") or merged.get("body_type") or "auto",
             "motion_control": str(merged.get("motionControl") or merged.get("motion_control") or "auto").strip().lower(),
             "custom_pose_keyframes": (
                 merged.get("customPoseKeyframes")
@@ -5102,7 +5247,7 @@ def _batch_run_animations(
         act = run.get("motion_action") or ("custom_pose" if has_custom_pose else None)
         if has_custom_pose:
             run["motion_action"] = act
-        if mc == "auto" and not has_custom_pose and _is_non_humanoid_creature(run["prompt"], run["negative"]):
+        if mc == "auto" and not has_custom_pose and _is_non_humanoid_creature(run["prompt"], run["negative"], run.get("body_type", "auto")):
             act = None
             run["motion_action"] = None
         use_ctrl = (
@@ -5115,6 +5260,8 @@ def _batch_run_animations(
         if use_ctrl:
             controlled_runs.append((idx, run))
         else:
+            # Leave installed, compatible pose guidance in control of the stride.
+            _anchor_wan_walk(run)
             standard_runs.append((idx, run))
 
     use_wan_cond_cache = bool(two_phase_cond and can_batch_cond and two_phase_wan and len(standard_runs) >= 1)
@@ -5149,12 +5296,16 @@ def _batch_run_animations(
         release_persistent_birefnet_session()
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp_root = Path(tmpdir)
-            anim_upload_cache: dict[tuple[Path, int, int, tuple[int, int, int], str, bool], str] = {}
+            anim_upload_cache: dict[tuple[Path, int, int, tuple[int, int, int], str, bool, float], str] = {}
+            for job in jobs:
+                factors = _pose_fit_factors(job)
+                for seg in job["segments"]:
+                    seg["pose_fit"] = factors
 
-            def _get_anim_uploaded(src_path: Path, w: int, h: int, bg: tuple[int, int, int], anchor: str, role: str, idx_num: int, *, pixel_crisp: bool = False) -> str:
-                key = (src_path.resolve(), w, h, bg, anchor, bool(pixel_crisp))
+            def _get_anim_uploaded(src_path: Path, w: int, h: int, bg: tuple[int, int, int], anchor: str, role: str, idx_num: int, *, pixel_crisp: bool = False, fit_factor: float = 1.0) -> str:
+                key = (src_path.resolve(), w, h, bg, anchor, bool(pixel_crisp), fit_factor)
                 if key not in anim_upload_cache:
-                    im = prepare_anim_frame(src_path, w, h, bg, anchor=anchor, pixel_crisp=bool(pixel_crisp))
+                    im = prepare_anim_frame(src_path, w, h, bg, anchor=anchor, pixel_crisp=bool(pixel_crisp), fit_factor=fit_factor)
                     stage_file = tmp_root / f"{role}_{idx_num}_{uuid.uuid4().hex[:6]}.png"
                     im.save(stage_file, "PNG", compress_level=1)
                     anim_upload_cache[key] = upload_image(base_url, stage_file, stage_file.name)
@@ -5164,13 +5315,13 @@ def _batch_run_animations(
                 px_crisp = bool(int(run.get("pixel_art") or 0) > 0)
                 run["start_uploaded"] = _get_anim_uploaded(
                     run["start_path"], run["width"], run["height"], run["bg_rgb"], run["anchor"], "start", idx,
-                    pixel_crisp=px_crisp,
+                    pixel_crisp=px_crisp, fit_factor=run["pose_fit"].get(run["start_path"], 1.0),
                 )
                 if run["anim_mode"] == "flf2v":
                     end_src = run["end_path"] if run["end_path"] is not None else run["start_path"]
                     run["end_uploaded"] = _get_anim_uploaded(
                         end_src, run["width"], run["height"], run["bg_rgb"], run["anchor"], "end", idx,
-                        pixel_crisp=px_crisp,
+                        pixel_crisp=px_crisp, fit_factor=run["pose_fit"].get(end_src, 1.0),
                     )
                 else:
                     run["end_uploaded"] = None
@@ -5179,7 +5330,7 @@ def _batch_run_animations(
             vbackend = str(run["video_backend"])
             prefix = f"{run['name']}_{vbackend.replace('.', '')}_{run['anim_mode']}_s{run['seed']}"
             inferred_out_root = run["out_dir"].parent.parent if run["out_dir"].parent.name == "jobs" else (STUDIO_ROOT / "output")
-            graph_plug, adapter_meta = video_workflow_adapters.build_pluggable_video_prompt(
+            graph_plug, adapter_meta = _checked_video_prompt(
                 vbackend,
                 base_url=base_url,
                 start_uploaded=run["start_uploaded"],
@@ -5218,7 +5369,7 @@ def _batch_run_animations(
                 prompt_graph=graph_plug,
                 bindings=(adapter_meta or {}).get("binding"),
                 source_fps=run.get("source_fps"),
-                backend_name=vbackend,
+                backend_name=(adapter_meta or {}).get("backend") or vbackend,
             )
             run["raw_dir"] = raw_dir
             run["raw_files"] = list(collected["raw_files"])
@@ -5262,6 +5413,7 @@ def _batch_run_animations(
                 run["no_lightning"],
                 prefix,
                 facing=str(run.get("facing") or "e"),
+                body_type=run.get("body_type", "auto"),
                 motion_control=str(run.get("motion_control") or "auto"),
                 custom_pose_keyframes=run.get("custom_pose_keyframes"),
                 return_to_start=bool(run.get("return_to_start", True)),
@@ -5449,6 +5601,8 @@ def _batch_run_animations(
 
         needs_birefnet = any(j["cutout"] == "birefnet" for j in jobs)
         free_comfy_memory(base_url, unload_models=bool(needs_birefnet and _should_unload_for_birefnet(base_url)))
+        for run in wan_runs:
+            _check_decoded_animation(run["raw_dir"], run["name"])
         t_pack0 = time.perf_counter()
         birefnet_sess = create_persistent_birefnet_session() if needs_birefnet else None
         provider_used = _session_provider_name(birefnet_sess) if needs_birefnet else None
@@ -5478,6 +5632,8 @@ def _batch_run_animations(
                                 fixed_foot_y=job["fixed_foot_y"],
                                 reference_frame_path=job["reference_frame_path"],
                                 close_cyclic_loop=job["close_cyclic_loop"],
+                                closed_walk_chain=job["closed_walk_chain"],
+                                action=job["pack_action"], body_type=job["body_type"],
                                 frame_durations=job["frame_durations"],
                                 clean_stray_islands=job.get("clean_stray_islands", "auto"),
                             )
@@ -5718,7 +5874,7 @@ def write_review_gallery_html(summary: dict, summary_path: Path) -> Path:
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>GameAssetStudio Batch QA Gallery</title>
+<title>Spiffy Asset Studio Batch QA Gallery</title>
 <style>
   :root {{ color-scheme: dark; }}
   body {{ margin: 0; font-family: system-ui, Segoe UI, sans-serif; background: #0f1218; color: #e6ebf2; }}
@@ -5748,7 +5904,7 @@ def write_review_gallery_html(summary: dict, summary_path: Path) -> Path:
 <body>
 <header>
   <div>
-    <h1>GameAssetStudio Batch QA Gallery</h1>
+    <h1>Spiffy Asset Studio Batch QA Gallery</h1>
     <div class="stats">wall={summary.get("wall_total_s")}s · stills={summary.get("stills_count")} (avg {stills_avg}s, encode {summary.get("stills_encode_s", 0)}s) · anims={summary.get("anims_count")} (avg {anims_avg}s) · rerolls={summary.get("reroll_count", 0)} · <span id="flagCount">0</span> flagged</div>
   </div>
   <div class="controls">
@@ -5913,7 +6069,7 @@ def cmd_batch(args: argparse.Namespace) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="General-purpose local Game Asset Studio CLI.")
+    parser = argparse.ArgumentParser(description="General-purpose local Spiffy Asset Studio CLI.")
     sub = parser.add_subparsers(dest="command", required=True)
 
     g = sub.add_parser("generate", help="Generate AA 2D game sprites / concepts / variants")

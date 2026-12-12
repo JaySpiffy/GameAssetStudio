@@ -137,6 +137,31 @@ async def test_character_kit_route_and_studio_skip_mannequin_for_quadrupeds(
         assert resp.status == 200
         body = await resp.json()
 
+        # With no identity lock, the selected still controls both the guide
+        # and the pose text. A misleading job title must not switch the rig.
+        source = src_job / "manifest.json"
+        for description, expected, job_name in [
+            ("A golden snake", "serpent", "ranger"),
+            ("A giant worm", "limbless creature", "ranger"),
+            ("Six-legged alien", "many-legged creature", "ranger"),
+            ("A human ranger", None, "wolf"),
+        ]:
+            source.write_text(json.dumps({"stills": [{"name": "pyrolynx", "prompt": description}]}))
+            response = await client.post("/api/run/character_kit", json={
+                "sourceJobId": src_job.name, "sourceFile": hero_png.name, "jobName": job_name,
+                "poses": ["attack_pose"], "attackArchetype": "thrust",
+            })
+            assert response.status == 200
+            path = jobs_root / (await response.json())["job_id"] / "manifest.json"
+            item = json.loads(path.read_text(encoding="utf-8"))["fusions"][0]
+            assert bool(item.get("nonHumanoid")) == bool(expected)
+            if expected:
+                assert expected in item["prompt"] and "poseGuide" not in item
+                assert not any(x in item["prompt"] for x in ("horn", "talon", "forelimb", "claw-swipe"))
+                assert ("Neck stretches out horizontally" in item["prompt"]) == (expected == "serpent")
+            else:
+                assert "single solo creature" not in item["prompt"]
+
     manifest = json.loads((jobs_root / body["job_id"] / "manifest.json").read_text(encoding="utf-8"))
     for fusion in manifest["fusions"]:
         assert fusion.get("nonHumanoid") is True

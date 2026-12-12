@@ -184,6 +184,82 @@ def _crop_part_with_pivot(canvas: Image.Image, pivot_xy: tuple[float, float]) ->
     return crop, float(pivot_xy[0] - x0), float(pivot_xy[1] - y0)
 
 
+# West-facing views mirror the corresponding east-facing art about the pivot.
+VIEW_KEYS = ("s", "se", "n", "ne")
+
+
+def _starter_views(slot: str, part: dict[str, Any], accent: tuple[int, ...]) -> dict[str, Image.Image]:
+    """Draw matching front, rear and three-quarter layers on the side-view canvas."""
+    vid = part["variant_id"]
+    views = {}
+    ink = (20, 24, 34, 255)
+    for facing in VIEW_KEYS:
+        rear = facing.startswith("n")
+        diagonal = facing.endswith("e")
+        shift = 7 if diagonal else 0
+        im = Image.new("RGBA", part["image"].size)
+        draw = ImageDraw.Draw(im)
+        if vid == "hero_face":
+            skin = (228, 186, 150, 255)
+            draw.ellipse((2, 4, 42, 44), fill=skin, outline=ink, width=3)
+            if not rear:
+                for x in (12 + shift, 27 + shift):
+                    draw.rounded_rectangle((x, 19, x + 5, 26), radius=2, fill=ink)
+                draw.line((19 + shift, 34, 25 + shift, 34), fill=(130, 72, 56), width=2)
+            hair = (76, 52, 36, 255)
+            draw.rounded_rectangle((2, 2, 42, 37 if rear else 14), radius=6, fill=hair, outline=ink, width=2)
+            if rear:
+                draw.line((8 + shift, 10, 15 + shift, 30), fill=(109, 79, 52), width=3)
+                draw.line((25 + shift, 12, 29 + shift, 29), fill=(53, 39, 36), width=3)
+        elif vid == "ranger_hood":
+            peak = 37 - shift
+            draw.polygon([(5, 21), (peak, 2), (64, 21), (60, 50), (13, 50)], fill=(48, 108, 72), outline=ink)
+            draw.polygon([(7, 22), (peak, 5), (peak - 8, 19), (13, 43)], fill=(76, 146, 99))
+            draw.polygon([(peak, 5), (62, 22), (59, 47), (peak + 7, 26)], fill=(34, 80, 62))
+            draw.line([(7, 21), (peak, 4), (62, 21)], fill=accent, width=3)
+            if rear:
+                draw.line([(peak, 7), (peak - 4, 30), (peak + 1, 48)], fill=(22, 55, 44), width=3)
+            else:
+                x = 37 + shift
+                draw.ellipse((x - 21, 21, x + 18, 53), fill=(22, 55, 44))
+                draw.ellipse((x - 18, 25, x + 16, 51), fill=(0, 0, 0, 0))
+        elif vid == "iron_helm":
+            draw.polygon([(17, 17), (27 - shift, 1), (36, 17)], fill=accent, outline=ink)
+            draw.rounded_rectangle((2, 10, 52, 52), radius=12, fill=(136, 150, 170), outline=ink, width=3)
+            draw.line((6, 27, 48, 27), fill=(205, 219, 229), width=3)
+            if not rear:
+                draw.rectangle((9 + shift, 31, 43 + shift, 39), fill=ink)
+            draw.rectangle((24 + shift, 16, 29 + shift, 48), fill=accent if not rear else (95, 111, 132))
+        elif slot == "cape_back":
+            tone = part["image"].getpixel((36, 23))
+            draw.polygon([(12, 8), (35, 2), (59, 8), (62 - shift, 95), (32, 99), (3, 95)], fill=tone, outline=ink)
+            draw.line([(6, 89), (31, 93), (59 - shift, 89)], fill=accent, width=3)
+            for x in (20, 41):
+                draw.line((x + 4, 14, x - shift, 85), fill=ink, width=2)
+        elif slot in ("front_leg", "back_leg"):
+            im = part["image"].copy()
+            draw = ImageDraw.Draw(im)
+            draw.rectangle((0, 36, im.width, im.height), fill=(0, 0, 0, 0))
+            draw.rounded_rectangle((2, 36, 24 + shift, 62), radius=5, fill=(76, 56, 44), outline=ink, width=2)
+            draw.rectangle((4, 39, 22, 43), fill=(166, 107, 59))
+            draw.line((5, 55 if rear else 49, 21 + shift, 55 if rear else 49), fill=(132, 94, 58), width=3)
+            draw.line((5, 60, 21 + shift, 60), fill=(32, 26, 38), width=3)
+        else:
+            continue
+        views[facing] = im
+    return views
+
+
+def part_view_path(path: Path, variant: dict[str, Any], direction: str) -> Path:
+    facing = {"sw": "se", "nw": "ne"}.get(direction, direction)
+    views = variant.get("direction_views")
+    if facing in VIEW_KEYS and isinstance(views, list) and facing in views:
+        view = path.parent / "views" / facing / path.name
+        if view.is_file() and view.resolve().is_relative_to(path.parent.resolve()):
+            return view
+    return path
+
+
 def _draw_humanoid_starter_parts(palette: list[str] | None = None) -> tuple[dict[str, list[dict[str, Any]]], dict[str, dict[str, str]]]:
     c_primary = _hex_rgba(palette[0]) if palette and len(palette) > 0 else (68, 124, 92, 255)
     c_accent = _hex_rgba(palette[1]) if palette and len(palette) > 1 else (218, 174, 72, 255)
@@ -224,17 +300,28 @@ def _draw_humanoid_starter_parts(palette: list[str] | None = None) -> tuple[dict
         d = ImageDraw.Draw(cv)
         d.rounded_rectangle((18, 8, 36, 48), radius=6, fill=tone, outline=ink, width=2)
         d.rounded_rectangle((16, 42, 46, 68), radius=6, fill=(76, 56, 44, 255), outline=ink, width=2)
+        d.rectangle((18, 43, 36, 55), fill=(76, 47, 38), outline=ink, width=2)
+        d.line((20, 45, 34, 45), fill=(182, 121, 65), width=3)
+        d.line((18, 65, 44, 65), fill=(32, 26, 38), width=4)
+        d.line([(22, 59), (34, 58), (41, 61)], fill=(138, 86, 56), width=3)
         im, px, py = _crop_part_with_pivot(cv, (27, 12))
         _add(slot, vid, lbl, im, px, py, bone_id=slot)
 
     # 3. Torso base
     for vid, lbl, fill in (("knight_tunic", "Tabard Tunic", c_primary), ("wanderer_vest", "Leather Tunic", (118, 82, 54, 255))):
-        cv = Image.new("RGBA", (96, 96), (0, 0, 0, 0))
+        # Both humanoid rigs attach the head and thighs outside the old tunic.
+        # Extend the collar and hem while retaining the original waist pivot.
+        cv = Image.new("RGBA", (96, 112), (0, 0, 0, 0))
         d = ImageDraw.Draw(cv)
-        d.rounded_rectangle((22, 14, 70, 68), radius=10, fill=fill, outline=ink, width=3)
-        d.rectangle((22, 50, 70, 60), fill=(72, 48, 30, 255), outline=ink, width=2)
-        d.rectangle((40, 48, 52, 62), fill=c_accent, outline=ink, width=2)
-        im, px, py = _crop_part_with_pivot(cv, (46, 62))
+        d.rounded_rectangle((32, 0, 60, 32), radius=4, fill=ink)
+        d.rectangle((35, 2, 57, 24), fill=(96, 31, 50))
+        d.polygon([(29, 8), (63, 7), (62, 20), (45, 25), (30, 20)], fill=(166, 44, 52), outline=ink)
+        d.line([(33, 11), (49, 15), (59, 11)], fill=(215, 81, 60), width=3)
+        d.rounded_rectangle((22, 24, 70, 96), radius=8, fill=fill, outline=ink, width=3)
+        d.line((26, 89, 66, 89), fill=c_accent, width=3)
+        d.rectangle((22, 60, 70, 70), fill=(72, 48, 30, 255), outline=ink, width=2)
+        d.rectangle((40, 58, 52, 72), fill=c_accent, outline=ink, width=2)
+        im, px, py = _crop_part_with_pivot(cv, (46, 72))
         _add("torso", vid, lbl, im, px, py, bone_id="torso")
 
     # 4. Chest Armor overlay (swappable on torso)
@@ -243,7 +330,16 @@ def _draw_humanoid_starter_parts(palette: list[str] | None = None) -> tuple[dict
     d1.polygon([(20, 18), (74, 18), (66, 56), (28, 56)], fill=(154, 166, 184, 255), outline=ink)
     d1.ellipse((14, 10, 38, 32), fill=(182, 194, 212, 255), outline=ink, width=2)
     d1.ellipse((56, 10, 80, 32), fill=(182, 194, 212, 255), outline=ink, width=2)
-    d1.line([(47, 20), (47, 52)], fill=c_accent, width=3)
+    d1.polygon([(25, 28), (47, 38), (71, 25), (66, 55), (28, 55)], fill=(68, 82, 108), outline=ink)
+    d1.polygon([(47, 38), (71, 25), (65, 45), (47, 53)], fill=(105, 127, 151))
+    d1.line([(26, 30), (47, 40), (70, 28)], fill=(214, 223, 227), width=3)
+    for shoulder in (14, 56):
+        d1.arc((shoulder + 2, 12, shoulder + 21, 31), 180, 292, fill=(241, 235, 201), width=3)
+        d1.line((shoulder + 4, 28, shoulder + 21, 28), fill=(74, 91, 117), width=4)
+    d1.polygon([(25, 16), (47, 22), (69, 16), (58, 30), (45, 33), (30, 27)], fill=(127, 39, 52), outline=ink)
+    d1.line([(29, 19), (47, 25), (64, 19)], fill=(208, 73, 63), width=3)
+    d1.polygon([(48, 28), (55, 36), (48, 46), (41, 36)], fill=c_accent, outline=ink)
+    d1.polygon([(48, 31), (51, 36), (48, 41), (45, 36)], fill=(44, 118, 113))
     im_arm1, px, py = _crop_part_with_pivot(cv_arm1, (47, 60))
     _add("armor", "iron_cuirass", "Steel Cuirass & Pauldrons", im_arm1, px, py, bone_id="torso")
 
@@ -259,6 +355,9 @@ def _draw_humanoid_starter_parts(palette: list[str] | None = None) -> tuple[dict
     dh = ImageDraw.Draw(cv_head)
     dh.ellipse((20, 18, 60, 58), fill=(228, 186, 150, 255), outline=ink, width=3)
     dh.ellipse((43, 33, 49, 41), fill=(30, 36, 48, 255))
+    dh.line((42, 30, 51, 31), fill=(76, 52, 36), width=2)
+    dh.rectangle((45, 34, 46, 36), fill=(252, 244, 198))
+    dh.line((48, 48, 54, 47), fill=(139, 71, 53), width=2)
     dh.rectangle((22, 16, 56, 26), fill=(76, 52, 36, 255), outline=ink, width=2)
     im_h, px, py = _crop_part_with_pivot(cv_head, (40, 52))
     _add("head", "hero_face", "Hero Head", im_h, px, py, bone_id="head")
@@ -276,7 +375,12 @@ def _draw_humanoid_starter_parts(palette: list[str] | None = None) -> tuple[dict
     cv_helm2 = Image.new("RGBA", (96, 96), (0, 0, 0, 0))
     dhl2 = ImageDraw.Draw(cv_helm2)
     dhl2.polygon([(12, 24), (48, 8), (74, 26), (68, 56), (20, 54)], fill=(48, 108, 72, 255), outline=ink)
+    dhl2.polygon([(14, 27), (48, 10), (34, 38), (21, 52)], fill=(76, 146, 99))
+    dhl2.polygon([(20, 54), (40, 25), (34, 51), (62, 54)], fill=(24, 68, 61))
     dhl2.line([(16, 24), (48, 10), (70, 26)], fill=c_accent, width=3)
+    # Leave the face visible through the hood, including custom head tints.
+    dhl2.polygon([(30, 48), (43, 23), (69, 27), (65, 54), (45, 54)], fill=(22, 55, 44, 255))
+    dhl2.polygon([(41, 45), (48, 29), (65, 30), (62, 51), (50, 51)], fill=(0, 0, 0, 0))
     im_hl2, px, py = _crop_part_with_pivot(cv_helm2, (47, 56))
     _add("helmet", "ranger_hood", "Shadow Ranger Hood", im_hl2, px, py, bone_id="head")
 
@@ -288,6 +392,9 @@ def _draw_humanoid_starter_parts(palette: list[str] | None = None) -> tuple[dict
         cv_a = Image.new("RGBA", (64, 80), (0, 0, 0, 0))
         da = ImageDraw.Draw(cv_a)
         da.rounded_rectangle((18, 10, 36, 46), radius=6, fill=fill, outline=ink, width=2)
+        da.rectangle((19, 28, 35, 46), fill=(96, 57, 44), outline=ink, width=2)
+        da.line((20, 31, 34, 31), fill=c_accent, width=3)
+        da.line((22, 35, 31, 40), fill=(150, 91, 55), width=3)
         da.ellipse((18, 42, 36, 56), fill=(196, 158, 120, 255), outline=ink, width=2)
         im_a, px, py = _crop_part_with_pivot(cv_a, (27, 14))
         _add(slot, vid, lbl, im_a, px, py, bone_id=slot)
@@ -373,6 +480,9 @@ def _draw_humanoid_starter_parts(palette: list[str] | None = None) -> tuple[dict
             "weapon": "heavy_axe",
         },
     }
+    for slot, variants in parts_by_slot.items():
+        for part in variants:
+            part["views"] = _starter_views(slot, part, c_accent)
     return parts_by_slot, loadouts
 
 
@@ -610,6 +720,7 @@ def _apply_dopesheet_overrides_to_pose(
     kfs_all = (c_data or {}).get("keyframes") if isinstance((c_data or {}).get("keyframes"), dict) else {}
     frame_float = max(0.0, min(float(fc - 1), float(t) * max(1, fc - 1)))
 
+    changed: set[str] = set()
     for bid, bp in pose.items():
         if not isinstance(bp, dict):
             continue
@@ -653,12 +764,86 @@ def _apply_dopesheet_overrides_to_pose(
 
         if abs(dx) > 1e-6 or abs(dy) > 1e-6 or abs(rot) > 1e-4 or abs(scale - 1.0) > 1e-4:
             sign = -1.0 if flip_w else 1.0
-            bp["world_x"] = float(bp.get("world_x", 0.5)) + dx * sign
-            bp["world_y"] = float(bp.get("world_y", 0.5)) + dy
-            bp["world_angle_deg"] = float(bp.get("world_angle_deg", 0.0)) + rot * sign
+            changed.add(bid)
+            bp["local_dx"] = float(bp.get("local_dx", 0)) + dx * sign
+            bp["local_dy"] = float(bp.get("local_dy", 0)) + dy
             bp["local_angle_deg"] = float(bp.get("local_angle_deg", 0.0)) + rot * sign
             bp["sx"] = float(bp.get("sx", 1.0)) * scale
             bp["sy"] = float(bp.get("sy", 1.0)) * scale
+
+        # Poses arrive parent first. Carry an edited joint through its children
+        # so the compositor, mesh and exported local tracks use the same pose.
+        parent = bp.get("parent")
+        if bid in changed or parent in changed:
+            changed.add(bid)
+            x, y = bp["rest_x"], bp["rest_y"]
+            local = animation_rig._local_bone_matrix(
+                x, y, bp["local_dx"], bp["local_dy"], bp["local_angle_deg"], bp["sx"], bp["sy"],
+            )
+            matrix = _mat_mul(tuple(pose[parent]["matrix"]), local) if parent else local
+            delta = _mat_mul(matrix, _invert_affine(tuple(bp["matrix"])))
+            bp["end_x"], bp["end_y"] = animation_rig._apply_mat(delta, bp["end_x"], bp["end_y"])
+            bp["world_x"], bp["world_y"] = animation_rig._apply_mat(matrix, x, y)
+            bp["dx"], bp["dy"] = bp["world_x"] - x, bp["world_y"] - y
+            bp["world_angle_deg"] = math.degrees(math.atan2(matrix[3], matrix[0]))
+            bp["matrix"] = list(matrix)
+
+
+def _has_lower_body_edit(edits: dict[str, Any], action: str) -> bool:
+    bones = {"root", "pelvis", "front_thigh", "back_thigh", "back_leg", "front_leg", "front_shin", "back_shin"}
+    clip = (edits.get("clips") or {}).get(action) or {}
+    return any(bones.intersection(track or {}) for track in (
+        edits.get("bone_rot"), edits.get("bone_scale"), clip.get("keyframes"),
+    ))
+
+
+def _starter_stride(
+    image: Image.Image, facing: str, slot: str, action: str, phase: float,
+    hip: tuple[float, float], canvas: int, pixel_crisp: bool,
+) -> Image.Image:
+    """Articulate the one-piece starter greave with a separate planted boot."""
+    side = -1 if facing in ("w", "nw", "sw") else 1
+    depth = 0 if facing in ("s", "n") else (0.65 if len(facing) == 2 else 1.0)
+    cycle = (phase + (0.5 if slot == "back_leg" else 0.0)) % 1.0
+    # Stance travels at constant speed. The returning foot clears the floor.
+    stride = lift = 0.0
+    if action == "walk":
+        if cycle < 0.5:
+            stride = 1 - 4 * cycle
+        else:
+            swing = 2 * cycle - 1
+            stride = -math.cos(math.pi * swing)
+            lift = 0.055 * math.sin(math.pi * swing) ** 2
+    ankle_x = hip[0] + side * depth * stride * 0.084
+    ankle_y = 0.805 - lift
+    # Flex the knee into the facing plane as the foot passes the planted leg.
+    dx, dy = ankle_x - hip[0], ankle_y - hip[1]
+    reach = math.hypot(dx, dy)
+    bend = math.sqrt(max(0.0, 0.106 ** 2 - (reach / 2) ** 2)) * depth
+    knee = ((hip[0] + ankle_x) / 2 + side * bend, (hip[1] + ankle_y) / 2)
+    scale = 1 if pixel_crisp else 3
+    size = canvas * scale
+    leg = Image.new("RGBA", (size, size))
+    pen = ImageDraw.Draw(leg)
+    points = [(round(x * size), round(y * size)) for x, y in (hip, knee, (ankle_x, ankle_y))]
+    for width, color in ((0.074, (20, 24, 34, 255)),
+                         (0.058, image.getpixel((image.width - 14 if side < 0 else 13, 19)))):
+        weight = max(1, round(width * size))
+        pen.line(points, fill=color, width=weight, joint="curve")
+        x, y = points[1]
+        r = weight // 2
+        pen.ellipse((x - r, y - r, x + r, y + r), fill=color)
+    # Feet stay level while the hip and knee rotate. The marker coordinates
+    # below are specific to the cropped 35 x 65 starter greaves.
+    boot = image.crop((0, 36, image.width, 63))
+    if depth > 0:
+        trim = ImageDraw.Draw(boot)
+        toe = image.width if side > 0 else -1
+        trim.polygon([(toe, 0), (toe - side * 12, 0), (toe, 19)], fill=(0, 0, 0, 0))
+    boot = boot.resize((round(image.width * size / 256), round(27 * size / 256)), Image.Resampling.NEAREST)
+    pivot = image.width - 13 if side < 0 else 13
+    leg.alpha_composite(boot, (round(size * (ankle_x - pivot / 256)), round((0.86 - lift) * size) - boot.height))
+    return leg if pixel_crisp else leg.resize((canvas, canvas), Image.Resampling.LANCZOS)
 
 
 def render_modular_frame(
@@ -702,6 +887,8 @@ def render_modular_frame(
     def _slot_sort_key(s: dict[str, Any]) -> tuple[int, str]:
         bid = _resolve_slot_bone_id(str(s.get("bone_id") or ""), rig)
         z = int((pose.get(bid) or {}).get("z", 40)) + int(s.get("z_bias", 0))
+        if s.get("slot") == "cape_back" and char_data.get("rig_id") in ("humanoid_standard", "humanoid_15bone_ik"):
+            z = 54 if d in ("n", "ne", "nw") else 12
         return (z, str(s.get("slot") or ""))
 
     ordered_slots = sorted(slots, key=_slot_sort_key)
@@ -778,7 +965,7 @@ def render_modular_frame(
         part_rel = str(variant.get("file") or "")
         if not part_rel:
             continue
-        ppath = (cdir / part_rel).resolve()
+        ppath = part_view_path((cdir / part_rel).resolve(), variant, d)
         if not ppath.is_file():
             continue
 
@@ -802,6 +989,19 @@ def render_modular_frame(
                 _part_cache[cache_key] = part_im
 
         pov = pivot_overrides.get(sname) if isinstance(pivot_overrides.get(sname), dict) else {}
+        edits = char_data.get("dopesheet_overrides") or {}
+        if (variant.get("source_kind") == "starter_layered" and sname in ("front_arm", "back_arm")
+                and not pov and d in ("s", "n") and not use_geodesic_skin):
+            pov = {"offset_x": 0.045 if sname == "front_arm" else -0.045}
+        if (action in ("idle", "walk") and sname in ("front_leg", "back_leg")
+                and variant.get("source_kind") == "starter_layered" and variant.get("direction_views")
+                and char_data.get("rig_id") in ("humanoid_standard", "humanoid_15bone_ik")
+                and not pov and not bone_overrides and not use_geodesic_skin
+                and not _has_lower_body_edit(edits, action)
+                and part_im.size == (35, 65)):
+            hip = (float(bpose["world_x"]), float(bpose["world_y"]))
+            frame.alpha_composite(_starter_stride(part_im, d, sname, action, t, hip, csz, pixel_crisp))
+            continue
         px_loc = float(pov.get("pivot_x", variant.get("pivot_x", part_im.width * 0.5)))
         py_loc = float(pov.get("pivot_y", variant.get("pivot_y", part_im.height * 0.5)))
         ox_norm = float(pov.get("offset_x", variant.get("offset_x", 0.0)))
@@ -1167,6 +1367,8 @@ def create_modular_character(
             vid = validate_safe_id(p["variant_id"], "variant_id")
             rel = f"parts/{sname}/{vid}.png"
             _save_png_atomic(p["image"], cdir / rel)
+            for facing, view in p.get("views", {}).items():
+                _save_png_atomic(view, cdir / "parts" / sname / "views" / facing / f"{vid}.png")
             vlist_out.append({
                 "variant_id": vid,
                 "label": p["label"],
@@ -1179,6 +1381,7 @@ def create_modular_character(
                 "offset_y": p["offset_y"],
                 "scale": p["scale"],
                 "source_kind": p["source_kind"],
+                "direction_views": list(p.get("views", {})),
             })
         slots_out.append({
             "slot": sname,

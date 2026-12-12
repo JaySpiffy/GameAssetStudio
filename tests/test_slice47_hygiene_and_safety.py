@@ -155,6 +155,7 @@ def test_safe_conditioning_serialization_weights_only_roundtrip(
     spec = importlib.util.spec_from_file_location("studio_batch_nodes_s47_test", node_file)
     assert spec and spec.loader
     mod = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, mod)
     spec.loader.exec_module(mod)
 
     cv_out = _FakeOutput()

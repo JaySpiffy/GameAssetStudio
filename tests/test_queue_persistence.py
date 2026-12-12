@@ -67,7 +67,13 @@ def test_queue_recovery_marks_running_interrupted_and_keeps_queued_and_complete(
     (jobs_root / "_queue.json.tmp").write_text("{}", encoding="utf-8")
     (jobs_root / "20261122_000001_done").mkdir(exist_ok=True)
     listed = studio_server._list_jobs_sync()
-    assert [j["job_id"] for j in listed] == ["20261122_000001_done"]
+    # Recovery persists the interrupted job too, so listing it after restart
+    # must agree with the queue rather than losing it from the jobs API.
+    assert {j["job_id"] for j in listed} == {
+        "20261122_000001_done", "20261122_000002_inflight",
+    }
+    recovered = json.loads((jobs_root / "20261122_000002_inflight" / "job_state.json").read_text())
+    assert recovered["status"] == "interrupted"
 
     reloaded = json.loads(queue_file.read_text(encoding="utf-8"))
     assert reloaded["paused"] is True

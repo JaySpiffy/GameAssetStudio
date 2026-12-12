@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import os
 import re
 import struct
 from typing import Any
@@ -10,6 +11,19 @@ import zipfile
 import zlib
 
 STORED_ZIP_SUFFIXES = frozenset({".png", ".gif", ".webp", ".jpg", ".jpeg", ".mp4", ".webm", ".ogg"})
+
+
+def pack_directory(path: Path) -> Path:
+    """Allow nested Unity and Godot files to exceed MAX_PATH on native Windows."""
+    absolute = path.resolve()
+    if os.name != "nt":
+        return absolute
+    name = str(absolute)
+    if name.startswith("\\\\?\\"):
+        return absolute
+    if name.startswith("\\\\"):
+        return Path("\\\\?\\UNC\\" + name[2:])
+    return Path("\\\\?\\" + name)
 
 
 def zip_compression_for(name_or_path: str | Path) -> int:
@@ -660,7 +674,7 @@ def build_godot_readme(
         f"# Godot 4 Drop-In Pack (`{pack_id}`)",
         "",
         "## Quick Import (Manual or Live Sync)",
-        f"1. **Automatic Sync (Recommended):** Enable the `GameAssetStudio Sync` addon (`addons/game_asset_studio_sync`) in Godot 4 and click **Sync Changed Assets** — no manual unzipping or import scripts required.",
+        f"1. **Automatic Sync (Recommended):** Enable the `Spiffy Asset Studio Sync` addon (`addons/game_asset_studio_sync`) in Godot 4 and click **Sync Changed Assets** — no manual unzipping or import scripts required.",
         f"2. **Manual Extract:** Or extract this ZIP into `{rel_folder}/` inside your Godot 4 project so resource paths resolve under `{godot_res_root}/`.",
         "3. Pre-configured `.png.import` sidecars are included for lossless 2D compression, normal/roughness flags, and zero 3D-reimport surprises.",
         "4. Open or drag any scene under `godot/scenes/*.tscn` (`Sprite2D` or `AnimatedSprite2D`) directly into your game level.",

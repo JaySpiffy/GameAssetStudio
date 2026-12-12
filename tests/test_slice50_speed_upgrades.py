@@ -37,6 +37,7 @@ def test_sage_attention2_node_detection_and_selective_wan_wiring(tmp_path: Path,
     spec = importlib.util.spec_from_file_location("studio_batch_nodes_s50_test", node_file)
     assert spec and spec.loader
     batch_nodes = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, batch_nodes)
     spec.loader.exec_module(batch_nodes)
 
     # 1. Version < 2.0 (sageattention 1.0.6) is explicitly rejected to avoid Qwen/bf16 NaNs
@@ -152,18 +153,21 @@ def test_wan_nvfp4_resolution_and_download_script(tmp_path: Path, monkeypatch: p
     hi4, lo4, q4 = studio_cli.resolve_wan_unet_files("fp8", models_dir=diff_dir)
     assert q4 == "fp8" and hi4 == studio_cli.WAN_HIGH_FP8_FILE
 
-    # download_models.ps1 exposes verified anim_nvfp4 group & URLs
+    # PowerShell preserves the target; the shared Python catalog owns URLs/sizes.
     dl_ps1 = (ROOT / "scripts" / "download_models.ps1").read_text(encoding="utf-8")
     assert "anim_nvfp4" in dl_ps1
-    assert "GitMylo/Wan_2.2_nvfp4/resolve/main/wan2.2_i2v_high_noise_14B_nvfp4_mixed.safetensors" in dl_ps1
-    assert "GitMylo/Wan_2.2_nvfp4/resolve/main/wan2.2_i2v_low_noise_14B_nvfp4_mixed.safetensors" in dl_ps1
-    assert "10535921496" in dl_ps1
+    from scripts.download_models import DOWNLOADS
+    weights = {row["url"]: row["expected_bytes"] for row in DOWNLOADS if row["group"] == "anim_nvfp4"}
+    for part in ("high", "low"):
+        url = f"https://huggingface.co/GitMylo/Wan_2.2_nvfp4/resolve/main/wan2.2_i2v_{part}_noise_14B_nvfp4_mixed.safetensors"
+        assert weights[url] == 10535921496
 
     # Dockerfile uses SageAttention 2.x multi-arch (RTX 30/40/50) block and omits sageattention==1.0.6
     df = (ROOT / "Dockerfile").read_text(encoding="utf-8")
     assert "sageattention==1.0.6" not in df
     assert 'SAGEATTN_CUDA_ARCH="8.6;8.9;12.0"' in df
     assert 'TORCH_CUDA_ARCH_LIST="${SAGEATTN_CUDA_ARCH}"' in df
+    assert "ARG INSTALL_SAGEATTN2=0" in df
     assert "SAGEATTN_REF=v2.2.0" in df
     assert "--use-sage-attention" not in df.splitlines()[-1]
 

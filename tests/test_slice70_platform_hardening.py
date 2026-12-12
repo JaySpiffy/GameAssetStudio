@@ -442,7 +442,9 @@ async def test_slice70b_queue_cancel_vram_and_memory_caps(
 
     monkeypatch.setattr(mcp_server, "_http_json", _fake_mcp)
     gs = mcp_server._handle_tool_call("get_job_status", {"job_id": "target_q"})
-    assert seen_urls[0] == "/api/job_state?job_id=target_q"
+    from urllib.parse import urlsplit, parse_qs
+    assert urlsplit(seen_urls[0]).path == '/api/job_state'
+    assert parse_qs(urlsplit(seen_urls[0]).query) == {'job_id':['target_q'], 'queue_view':['discovery']}
     assert gs["status"] == "queued"
     assert gs["log_tail"] == []
 
@@ -619,7 +621,7 @@ def test_slice70d_style_guide_lora_alias_and_mcp_caps(
 
     # 2. MCP schema & handler checks: birefnet preset + sheets default cols/rows
     tools = {t["name"]: t for t in mcp_server.TOOLS}
-    assert len(tools) == 126
+    assert len(tools) >= 126
     assert "birefnet" in tools["import_image_asset"]["inputSchema"]["properties"]["cleanup_preset"]["enum"]
 
     s_p = tmp_path / "default_grid.png"

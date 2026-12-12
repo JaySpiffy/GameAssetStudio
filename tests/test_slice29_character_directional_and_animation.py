@@ -232,6 +232,28 @@ def test_unity_directional_export_builds_blendtree_controller(tmp_path: Path) ->
     assert "attack_s" in cs_text and "walk_e" in cs_text
 
 
+def test_canonical_packing_keeps_asymmetric_tails_inside_cells(tmp_path: Path) -> None:
+    raw = tmp_path / "frames"
+    raw.mkdir()
+    for i in range(4):
+        art = Image.new("RGBA", (480, 240))
+        draw = ImageDraw.Draw(art)
+        draw.rectangle((225, 35, 340, 190), fill="orange")
+        draw.rectangle((65 + i, 125, 230, 144), fill="cyan")
+        art.save(raw / f"{i}.png")
+    for grid in (0, 64):
+        name = f"tail_{grid}"
+        pack_spritesheet.pack_animation(
+            raw, tmp_path, name, cutout="none", loop=False, target_frames=4, cell_size=256, cols=4,
+            canonical_scale=True, pixel_art_grid=grid, clean_stray_islands="off",
+        )
+        with Image.open(tmp_path / (name + "_sheet.png")) as sheet:
+            for i in range(4):
+                cell = sheet.crop((256 * i, 0, 256 * (i + 1), 256))
+                left, _, right, _ = cell.getbbox()
+                assert 0 < left < 24 and 232 < right < 256
+
+
 def test_pack_animation_canonical_scale_temporal_shadow_strip_cyclic_loop_and_hitstop(tmp_path: Path) -> None:
     idle_dir = tmp_path / "raw_idle"
     atk_dir = tmp_path / "raw_atk"
@@ -488,6 +510,22 @@ async def test_server_routes_character_crud_dir_reroll_animate_controls_and_unit
         assert m_data["animations"][0]["returnToStart"] is False
         assert len(m_data["animations"][0]["frameDurations"]) == 12
 
+        # Direct API and MCP requests should match the UI scale lock between idle and walk.
+        for idx, (preset, options, expected) in enumerate((
+            ("idle", {}, True), ("walk_cycle", {}, True),
+            ("idle", {"canonicalScale": False}, False),
+            ("idle", {"canonical_scale": False}, False),
+        )):
+            response = await client.post("/api/run/animate", json={
+                "sourceJobId": "20261123_000001_hero", "sourceFile": "knight.png",
+                "jobName": f"scale_{idx}", "preset": preset, **options,
+            })
+            assert response.status == 200, await response.text()
+            data = await response.json()
+            manifest = json.loads((jobs_root / data["job_id"] / "manifest.json").read_text(encoding="utf-8"))
+            assert manifest["animDefaults"]["canonicalScale"] is expected
+            assert manifest["animations"][0]["canonicalScale"] is expected
+
         # 4. Unity export from /api/export_pack
         r_exp = await client.post("/api/export_pack", json={
             "jobId": "20261123_000001_hero",
@@ -503,6 +541,19 @@ async def test_server_routes_character_crud_dir_reroll_animate_controls_and_unit
             assert any(n.endswith(".anim") for n in names)
             assert any(n.endswith(".png.meta") for n in names)
             assert any(n.endswith(".cs") for n in names)
+
+            assert "unity/.gdignore" not in names
+
+        mixed = await client.post("/api/export_pack", json={
+            "jobId": "20261123_000001_hero", "packName": "mixed_engines",
+            "includeUnity": True, "includeGodot": True,
+        })
+        assert mixed.status == 200, await mixed.text()
+        mixed_id = (await mixed.json())["pack_id"]
+        with zipfile.ZipFile(packs_root / f"{mixed_id}.zip") as archive:
+            assert archive.read("unity/.gdignore") == b""
+            assert any(p.startswith("unity/") and p.endswith(".anim") for p in archive.namelist())
+            assert any(p.startswith("godot/") and p.endswith(".tscn") for p in archive.namelist())
 
         # 5. Character delete
         r_del = await client.delete("/api/characters/test_paladin")

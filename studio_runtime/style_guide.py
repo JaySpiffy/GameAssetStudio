@@ -534,6 +534,22 @@ def resolve_project_reference_paths(
     return out[:max_refs]
 
 
+_BASE_SUBJECT = r"(?:pedestal|plinth|base(?!\s+(?:color|colour|map|texture))|platform|architectur(?:al|e)|column|pillar|archway|staircase|stair|ruin|building|tower|wall|foundation|slab)s?"
+_BASE_NEGATIVES = {"base", "bases", "pedestals", "plinths", "display base", "display pedestal", "pedestal", "plinth", "stone slab", "stone base", "platform", "ground plane", "floor tiles",
+                   "stairs", "pillars", "ruins", "walls", "steps", "columns", "buildings", "arches", "towers", "isometric architecture"}
+
+
+def requested_architectural_prop(prompt):
+    text = re.sub(r"\b(?:no|without|exclude|avoid|not)\s+(?:(?:a|any|the|stone|wooden|metal)\s+)*" + _BASE_SUBJECT + r"\b", "", str(prompt), flags=re.I)
+    return bool(re.search(r"\b" + _BASE_SUBJECT + r"\b", text, re.I))
+
+
+def subject_aware_negatives(negative, subject_prompt):
+    if not requested_architectural_prop(subject_prompt):
+        return negative
+    return ", ".join(term.strip() for term in str(negative).split(",") if term.strip().lower() not in _BASE_NEGATIVES and term.strip())
+
+
 def compile_style_directives(
     project: dict[str, Any] | None,
     *,
@@ -801,7 +817,7 @@ def compile_style_directives(
         "project_perspective": proj_persp,
         "positive_prefix": ", ".join(p for p in prefix_parts if p),
         "positive_suffix": ", ".join(p for p in suffix_parts if p),
-        "negative_append": ", ".join(p for p in neg_parts if p),
+        "negative_append": subject_aware_negatives(", ".join(p for p in neg_parts if p), subject_prompt),
         "palette": raw_palette,
         "palette_phrases": palette_phrases,
         "outline_ops": outline_ops,

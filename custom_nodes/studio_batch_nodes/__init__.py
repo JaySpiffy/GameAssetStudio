@@ -7,6 +7,8 @@ from typing import Any
 
 import folder_paths
 import torch
+from .strict_vae import StudioStrictCPUVAEDecode
+from .sequential_vae import StudioSequentialVAEDecode
 
 
 def _parse_major_minor(ver_str: str) -> tuple[int, int]:
@@ -276,12 +278,16 @@ class StudioPatchSageAttention:
 
 
 NODE_CLASS_MAPPINGS = {
+    "StudioStrictCPUVAEDecode": StudioStrictCPUVAEDecode,
+    "StudioSequentialVAEDecode": StudioSequentialVAEDecode,
     "StudioSaveConditioning": StudioSaveConditioning,
     "StudioLoadConditioningBatch": StudioLoadConditioningBatch,
     "StudioPatchSageAttention": StudioPatchSageAttention,
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
+    "StudioStrictCPUVAEDecode": "Studio Strict Full CPU VAE Decode",
+    "StudioSequentialVAEDecode": "Studio Sequential Full VAE Decode",
     "StudioSaveConditioning": "Studio Save Conditioning",
     "StudioLoadConditioningBatch": "Studio Load Conditioning Batch",
     "StudioPatchSageAttention": "Studio Patch SageAttention 2.x",

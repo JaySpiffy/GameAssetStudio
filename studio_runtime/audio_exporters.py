@@ -119,7 +119,7 @@ def export_audio_kit_pack(
     pack_id = f"audio_{slug}_{engine_target}_{ts}"
     packs_root = Path(packs_root).resolve()
     packs_root.mkdir(parents=True, exist_ok=True)
-    pack_dir = (packs_root / pack_id).resolve()
+    pack_dir = export_formats.pack_directory(packs_root / pack_id)
     if pack_dir.exists():
         shutil.rmtree(pack_dir)
     pack_dir.mkdir(parents=True, exist_ok=True)

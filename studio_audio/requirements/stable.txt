@@ -1,0 +1,12 @@
+stable-audio-tools==0.0.19
+torch==2.10.0+cu128
+torchaudio==2.10.0+cu128
+torchvision==0.25.0+cu128
+transformers==4.57.3
+numpy==1.23.5
+scipy==1.12.0
+numba==0.59.1
+scikit-image==0.22.0
+scikit-learn==1.4.2
+# 0.7.3 adds the exact upstream MIT notice; verified with Stable CPU imports and pip check.
+descript-audiotools @ https://github.com/descriptinc/audiotools/archive/784f87b7679daee82ee7bb25770d5bd51a977bb6.tar.gz#sha256=0983af363f80f8e3c44fe4fa19083ed2776c2c89f2d07660104e80329cedbf47

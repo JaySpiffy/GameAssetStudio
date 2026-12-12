@@ -190,6 +190,12 @@ def test_godot_scene_vfx_z_index_prop_floor_anchor_parallax_and_wall_isolation(t
     gd = (pdir / "scenes" / "playable_scene.gd").read_text(encoding="utf-8")
     p_gd = (pdir / "scenes" / "player_controller.gd").read_text(encoding="utf-8")
 
+    frames = (pdir / "resources" / "player_frames.tres").read_text(encoding="utf-8")
+    assert 'animation = &"idle_s"' in tscn and 'StringName("idle_s")' in p_gd
+    for direction in ("s", "e", "n", "w"):
+        assert f'&"idle_{direction}"' in frames
+        assert f'&"walk_{direction}"' in frames
+        assert f'&"attack_{direction}"' in frames
     assert 'type="Parallax2D"' in tscn
     assert "limit_left =" in tscn and "limit_bottom =" in tscn
     assert '[node name="VfxLayer" type="Node2D" parent="."]\nz_index = 5' in tscn
@@ -410,3 +416,20 @@ def test_vfx_unity_readme_pivot_material_and_godot_frame_changed(tmp_path: Path)
     gd_res = vfx_kit_exporters.export_vfx_kit_pack(vfx_root, packs_root, kit["id"], target_engine="godot4")
     gd_txt = (packs_root / gd_res["pack_id"] / "scenes" / "vfx_demo.gd").read_text(encoding="utf-8")
     assert "frame_changed.connect(_on_frame_changed)" in gd_txt
+
+
+def test_deep_unity_texture_export_path(tmp_path: Path) -> None:
+    # Use a long nested path and verify that the extended host prefix never enters the ZIP.
+    import zipfile
+
+    base = tmp_path / ("project_" + "a" * 64) / ("projects_" + "b" * 90)
+    pack = export_formats.pack_directory(base / "packs" / "ui")
+    relative = Path("unity/Assets/GameAssetStudio/UI/forest/Textures/inventory_slot_pressed.png")
+    target = pack / relative
+    assert len(str(target)) >= 260
+    target.parent.mkdir(parents=True)
+    target.write_bytes(b"example")
+    with zipfile.ZipFile(tmp_path / "pack.zip", "w") as archive:
+        archive.write(target, target.relative_to(pack).as_posix())
+    with zipfile.ZipFile(tmp_path / "pack.zip") as archive:
+        assert archive.namelist() == [relative.as_posix()]

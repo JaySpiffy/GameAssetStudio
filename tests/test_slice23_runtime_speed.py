@@ -187,7 +187,9 @@ def test_single_clip_two_phase_wan_and_phase_low_skips_double_vae(tmp_path: Path
             return {"outputs": {"110": {"latents": [{"subfolder": p.parent.as_posix(), "filename": f"{p.name}_00001_.latent"}]}}}
         return {"outputs": {"9": {"images": [{"type": "output", "subfolder": "", "filename": "f0.png"}]}}}
 
+    from studio_runtime.pack_spritesheet import normalize_island_cleanup_mode
     fake_ps = types.SimpleNamespace(
+        normalize_island_cleanup_mode=normalize_island_cleanup_mode,
         pack_animation=lambda raw_dir, packed_dir, name, **kw: (
             (packed_dir / f"{name}_sheet.png").write_bytes(b"png"),
             (packed_dir / f"{name}_preview.gif").write_bytes(b"gif"),

@@ -32,7 +32,7 @@ VALID_REVIEW_STATES = {"pending", "approved", "rejected"}
 ENGINE_LICENSE_TIERS: dict[str, dict[str, str]] = {
     "stable_audio_open_small": {
         "license_tier": "commercial_indie",
-        "license_note": "Stability Community License (commercial-free < $1M/yr revenue)",
+        "license_note": "Stability Community License: commercial registration and revenue/other conditions apply; Hugging Face terms acceptance is required for download",
     },
     "tangoflux": {
         "license_tier": "non_commercial_research",
@@ -222,6 +222,7 @@ def create_audio_kit(
     project_id: str = "",
     cues: list[dict[str, Any]] | None = None,
     generate_gpu: bool = True,
+    allow_procedural_fallback: bool = False,
     voice_id: str = "",
     voice_description: str = "",
     speaker_preset: str = "",
@@ -316,6 +317,8 @@ def create_audio_kit(
         "name": clean_name,
         "category": cat,
         "engine": eng,
+        "requested_engine": eng,
+        "allow_procedural_fallback": bool(allow_procedural_fallback),
         "license_tier": lic["license_tier"],
         "license_note": lic["license_note"],
         "prompt": clean_prompt or norm_cues[0]["prompt"],

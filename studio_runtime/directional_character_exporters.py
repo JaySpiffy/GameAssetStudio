@@ -48,13 +48,18 @@ def export_directional_character_pack(
         raise ValueError(f"Approved-only export requires `{kit_id}` to be human-approved")
 
     kdir = directional_character.safe_dir_kit_dir(dir_root, kit_id)
+    # Refresh shared technical evidence without changing authored kit assets or approvals.
+    directional_character.run_directional_character_qa(kdir, kit)
+    export_warnings = list(kit.get("qa_summary", {}).get("flags", []))
+    export_warnings.append("ground_contact_stride_and_transitions_require_review")
+    static_idle_fallbacks: list[str] = []
     slug = directional_character.sanitize_slug(pack_name or kit["id"])[:20].strip("_-") or "dirchar"
     ts_utc = time.strftime("%Y%m%d_%H%M%S", time.gmtime())
     pack_id = f"{ts_utc}_{slug}_{engine}"
     res_root = export_formats.normalize_godot_res_root(godot_res_root, slug) if engine == "godot4" else None
 
     packs_root.mkdir(parents=True, exist_ok=True)
-    pack_dir = (packs_root / pack_id).resolve()
+    pack_dir = export_formats.pack_directory(packs_root / pack_id)
     pack_dir.mkdir(parents=True, exist_ok=True)
 
     tex_files: list[str] = []
@@ -116,6 +121,7 @@ def export_directional_character_pack(
         for d, rel in dir_tex_rels.items():
             idle_name = f"idle_{d}"
             if idle_name not in existing_clip_names:
+                static_idle_fallbacks.append(idle_name)
                 clips_for_tres.append({
                     "clip_name": idle_name,
                     "sheet_rel_path": rel,
@@ -158,6 +164,8 @@ def export_directional_character_pack(
                 "",
                 f'@export var direction_mode: String = "{dmode}"',
                 "@export var move_speed: float = 280.0",
+                "# Set from measured stance-foot travel; zero means uncalibrated preview speed.",
+                "@export var stride_pixels_per_cycle: float = 0.0",
                 "",
                 "@onready var sprite: AnimatedSprite2D = $AnimatedSprite2D",
                 "",
@@ -166,6 +174,8 @@ def export_directional_character_pack(
                 "var _oneshot_active: bool = false",
                 "",
                 "func _ready() -> void:",
+                '\tif stride_pixels_per_cycle <= 0.0:',
+                '\t\tpush_warning("Directional preview speed is uncalibrated; measure stance-foot travel before game use.")',
                 "\tif sprite and not sprite.animation_finished.is_connected(_on_animation_finished):",
                 "\t\tsprite.animation_finished.connect(_on_animation_finished)",
                 "\t_update_anim()",
@@ -180,6 +190,8 @@ def export_directional_character_pack(
                 "\tif v.length() < 0.05:",
                 "\t\treturn prev_dir",
                 '\tif mode == "2dir":',
+                '\t\tif absf(v.x) < 0.05:',
+                '\t\t\treturn prev_dir',
                 '\t\treturn "w" if v.x < 0.0 else "e"',
                 '\tif mode == "4dir":',
                 "\t\tif absf(v.x) >= absf(v.y):",
@@ -200,6 +212,9 @@ def export_directional_character_pack(
                 "\t\tvelocity = Vector2.ZERO",
                 "\t\tif not _oneshot_active:",
                 '\t\t\tcurrent_action = "idle"',
+                '\tif velocity.length() > 0.0 and not sprite.sprite_frames.has_animation(StringName("%s_%s" % [current_action, current_dir])):',
+                '\t\tpush_warning("Missing directional movement clip; movement stopped instead of sliding an idle sprite.")',
+                '\t\tvelocity = Vector2.ZERO',
                 "\tmove_and_slide()",
                 "\tif not _oneshot_active:",
                 "\t\t_update_anim()",
@@ -209,6 +224,45 @@ def export_directional_character_pack(
                 '\t_oneshot_active = act not in ["idle", "walk", "run"]',
                 "\t_update_anim()",
                 "",
+                "func _play_clip(cand: StringName) -> void:",
+                '\tvar old_action: String = str(sprite.animation).get_slice("_", 0)',
+                '\tvar new_action: String = str(cand).get_slice("_", 0)',
+                '\tvar keep_phase: bool = old_action == new_action and new_action in ["walk", "run"]',
+                '\tvar elapsed: float = 0.0',
+                '\tvar total: float = 0.0',
+                '\tif keep_phase and sprite.sprite_frames.has_animation(sprite.animation):',
+                '\t\tfor i in range(sprite.sprite_frames.get_frame_count(sprite.animation)):',
+                '\t\t\tvar duration: float = sprite.sprite_frames.get_frame_duration(sprite.animation, i)',
+                '\t\t\ttotal += duration',
+                '\t\t\tif i < sprite.frame:',
+                '\t\t\t\telapsed += duration',
+                '\t\t\telif i == sprite.frame:',
+                '\t\t\t\telapsed += duration * sprite.frame_progress',
+                '\tvar phase: float = fposmod(elapsed / maxf(0.0001, total), 1.0)',
+                '\tsprite.play(cand)',
+                '\tif keep_phase:',
+                '\t\ttotal = 0.0',
+                '\t\tfor i in range(sprite.sprite_frames.get_frame_count(cand)):',
+                '\t\t\ttotal += sprite.sprite_frames.get_frame_duration(cand, i)',
+                '\t\tvar remaining: float = phase * total',
+                '\t\tfor i in range(sprite.sprite_frames.get_frame_count(cand)):',
+                '\t\t\tvar duration: float = sprite.sprite_frames.get_frame_duration(cand, i)',
+                '\t\t\tif remaining < duration or i == sprite.sprite_frames.get_frame_count(cand) - 1:',
+                '\t\t\t\tsprite.set_frame_and_progress(i, remaining / duration)',
+                '\t\t\t\tbreak',
+                '\t\t\tremaining -= duration',
+                '\t_update_playback_speed()',
+                '',
+                'func _update_playback_speed() -> void:',
+                '\tvar cand: StringName = sprite.animation',
+                '\tvar new_action: String = str(cand).get_slice("_", 0)',
+                '\tsprite.speed_scale = 1.0',
+                '\tif new_action in ["walk", "run"] and stride_pixels_per_cycle > 0.0:',
+                '\t\tvar cycle_seconds: float = 0.0',
+                '\t\tfor i in range(sprite.sprite_frames.get_frame_count(cand)):',
+                '\t\t\tcycle_seconds += sprite.sprite_frames.get_frame_duration(cand, i) / sprite.sprite_frames.get_animation_speed(cand)',
+                '\t\tsprite.speed_scale = move_speed * cycle_seconds / stride_pixels_per_cycle',
+                "",
                 "func _update_anim() -> void:",
                 "\tif not sprite or not sprite.sprite_frames:",
                 "\t\t_oneshot_active = false",
@@ -216,13 +270,14 @@ def export_directional_character_pack(
                 '\tvar cand: StringName = StringName("%s_%s" % [current_action, current_dir])',
                 "\tif sprite.sprite_frames.has_animation(cand):",
                 "\t\tif sprite.animation != cand or not sprite.is_playing():",
-                "\t\t\tsprite.play(cand)",
+                "\t\t\t_play_clip(cand)",
+                "\t\t_update_playback_speed()",
                 "\t\treturn",
                 "\t_oneshot_active = false",
                 '\tvar fb_idle: StringName = StringName("idle_%s" % current_dir)',
                 "\tif sprite.sprite_frames.has_animation(fb_idle):",
                 "\t\tif sprite.animation != fb_idle or not sprite.is_playing():",
-                "\t\t\tsprite.play(fb_idle)",
+                "\t\t\t_play_clip(fb_idle)",
                 "",
             ]),
             encoding="utf-8",
@@ -332,8 +387,21 @@ shape = SubResource("CircleShape2D_body")
         "engine_files": engine_files,
         "aseprite_files": aseprite_files,
         "texture_files": tex_files,
+        "animation_provenance": {c["clip_name"]: c.get("motion_source") or c.get("source_kind") or "unknown" for c in kit.get("clips", [])},
+        "static_idle_fallbacks": static_idle_fallbacks,
+        "warnings": export_warnings,
+        "human_review_required": True,
+        "articulation_verified": False,
     }
     (pack_dir / "directional_manifest.json").write_text(json.dumps(manifest_out, indent=2), encoding="utf-8")
+    (pack_dir / "ANIMATION_REVIEW.md").write_text(
+        "# Directional animation review required\n\n"
+        "Generation completion and technical scores do not verify articulation, identity, handed equipment, foot contact or transitions. "
+        "Procedural whole-sprite motion is preview material. Inspect every direction and diagonal at normal and slow speed. "
+        "The Godot controller preserves normalized walk/run phase across direction changes; phase alignment and idle transitions still require authored contact review. "
+        "Measure stride_pixels_per_cycle from stance-foot travel before using the default preview movement speed.\n\n"
+        + "Warnings: " + ", ".join(export_warnings) + "\n\nStatic idle fallbacks: " + ", ".join(static_idle_fallbacks) + "\n",
+        encoding="utf-8")
 
     if engine == "godot4":
         assert res_root is not None
@@ -377,4 +445,7 @@ shape = SubResource("CircleShape2D_body")
         "godot_files": engine_files if engine == "godot4" else [],
         "aseprite_files": aseprite_files,
         "engine_files": engine_files,
+        "warnings": export_warnings,
+        "static_idle_fallbacks": static_idle_fallbacks,
+        "human_review_required": True,
     }

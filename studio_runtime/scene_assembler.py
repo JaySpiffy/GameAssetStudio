@@ -907,7 +907,7 @@ def _build_player_frames_and_tex(
     *,
     dir_kits_root: Path | None = None,
     out_clips: list[dict[str, Any]] | None = None,
-) -> tuple[str | None, list[str], tuple[int, int]]:
+) -> tuple[list[str], list[str], tuple[int, int]]:
     """Copy player sprite/animation sheets (or directional character packs) and build combined SpriteFrames .tres for Godot."""
     player_dir = pack_dir / "textures" / "player"
     player_dir.mkdir(parents=True, exist_ok=True)
@@ -937,25 +937,28 @@ def _build_player_frames_and_tex(
                     "sheet_rel_path": rel,
                     "anim_json": aj,
                 })
-            if not clips_for_tres:
-                for drec in dkit.get("directions", []):
-                    dsrc = (dk_dir / str(drec.get("file") or "")).resolve()
-                    if not dsrc.is_file():
-                        continue
-                    ddst = player_dir / f"player_dir_{drec['direction']}.png"
-                    shutil.copy2(dsrc, ddst)
-                    rel = f"textures/player/{ddst.name}"
-                    tex_rels.append(rel)
-                    clips_for_tres.append({
-                        "clip_name": f"idle_{drec['direction']}",
-                        "sheet_rel_path": rel,
-                        "anim_json": {
-                            "name": f"idle_{drec['direction']}",
-                            "fps": int(dkit.get("fps") or 12),
-                            "loop": True,
-                            "frames": [{"index": 0, "x": 0, "y": 0, "w": cell_size[0], "h": cell_size[1]}],
-                        },
-                    })
+            # A walk or action clip does not replace the static idle for that direction.
+            available = {clip["clip_name"] for clip in clips_for_tres}
+            for drec in dkit.get("directions", []):
+                if f"idle_{drec['direction']}" in available:
+                    continue
+                dsrc = (dk_dir / str(drec.get("file") or "")).resolve()
+                if not dsrc.is_file():
+                    continue
+                ddst = player_dir / f"player_dir_{drec['direction']}.png"
+                shutil.copy2(dsrc, ddst)
+                rel = f"textures/player/{ddst.name}"
+                tex_rels.append(rel)
+                clips_for_tres.append({
+                    "clip_name": f"idle_{drec['direction']}",
+                    "sheet_rel_path": rel,
+                    "anim_json": {
+                        "name": f"idle_{drec['direction']}",
+                        "fps": int(dkit.get("fps") or 12),
+                        "loop": True,
+                        "frames": [{"index": 0, "x": 0, "y": 0, "w": cell_size[0], "h": cell_size[1]}],
+                    },
+                })
     else:
         hero_job = player.get("hero_job_id")
         hero_file = player.get("hero_file")
@@ -1028,12 +1031,12 @@ def _build_player_frames_and_tex(
         out_clips.extend(clips_for_tres)
 
     if res_root:
-        tres_txt, _ = export_formats.build_godot_combined_spriteframes_tres(clips_for_tres, res_root)
+        tres_txt, names = export_formats.build_godot_combined_spriteframes_tres(clips_for_tres, res_root)
         res_dir = pack_dir / "resources"
         res_dir.mkdir(parents=True, exist_ok=True)
         (res_dir / "player_frames.tres").write_text(tres_txt, encoding="utf-8")
-        return "resources/player_frames.tres", tex_rels, cell_size
-    return None, tex_rels, cell_size
+        return names, tex_rels, cell_size
+    return [], tex_rels, cell_size
 
 
 def export_scene_pack(
@@ -1071,7 +1074,7 @@ def export_scene_pack(
     res_root = export_formats.normalize_godot_res_root(godot_res_root, slug) if engine == "godot4" else None
 
     packs_root.mkdir(parents=True, exist_ok=True)
-    pack_dir = (packs_root / pack_id).resolve()
+    pack_dir = export_formats.pack_directory(packs_root / pack_id)
     pack_dir.mkdir(parents=True, exist_ok=True)
 
     tex_files: list[str] = []
@@ -1135,7 +1138,7 @@ def export_scene_pack(
 
     # Copy player assets
     resolved_player_clips: list[dict[str, Any]] = []
-    player_frames_rel, player_texs, player_cell_size = _build_player_frames_and_tex(
+    player_animation_names, player_texs, player_cell_size = _build_player_frames_and_tex(
         pack_dir,
         jobs_root,
         chars_root,
@@ -1237,6 +1240,7 @@ def export_scene_pack(
             player_cell_size,
             vfx_info,
             hud_panel_rel,
+            player_animation_names=player_animation_names,
             has_blob=has_blob,
             has_iso=has_iso,
             exported_audio_files=exported_audio_files,
@@ -1352,6 +1356,7 @@ def _export_godot4_playable_files(
     vfx_info: dict[str, dict[str, Any]],
     hud_panel_rel: str | None,
     *,
+    player_animation_names: list[str],
     has_blob: bool,
     has_iso: bool,
     exported_audio_files: dict[str, str] | None = None,
@@ -1400,7 +1405,13 @@ def _export_godot4_playable_files(
     phys = scene["player"]["physics"]
     dmode = str(scene["player"].get("direction_mode") or "none")
     def_dir = "e" if dmode == "2dir" else "s"
-    default_anim_name = f"idle_{def_dir}" if dmode != "none" else "idle"
+    # A scene can request directions yet only have a static hero or a partial clip set.
+    # Godot validates the initial animation before _ready, so use actual SpriteFrames names.
+    preferred = f"idle_{def_dir}" if dmode != "none" else "idle"
+    default_anim_name = next(
+        (name for name in (preferred, "idle") if name in player_animation_names),
+        next((name for name in player_animation_names if name.startswith("idle_")), player_animation_names[0]),
+    )
     (scenes_dir / "player_controller.gd").write_text(
         "\n".join([
             "extends CharacterBody2D",

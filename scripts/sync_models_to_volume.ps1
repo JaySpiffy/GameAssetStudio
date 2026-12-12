@@ -8,8 +8,8 @@ docker volume create $VolumeName | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "Failed to create volume $VolumeName" }
 
 Write-Host "Syncing models from $ModelsDir -> Docker ext4 volume '$VolumeName'..."
-docker run --rm -v "${ModelsDir}:/src:ro" -v "${VolumeName}:/dst" alpine sh -c "cp -au /src/. /dst/ && rm -f /dst/diffusion_models/*.part"
+docker run --rm -v "${ModelsDir}:/src:ro" -v "${VolumeName}:/dst" alpine sh -c "cp -an /src/. /dst/"
 if ($LASTEXITCODE -ne 0) { throw "Model sync into $VolumeName failed with exit code $LASTEXITCODE" }
 
-Write-Host "Model volume sync complete:"
+Write-Host "Model volume sync complete (existing files and staging evidence preserved; integrity not verified):"
 docker run --rm -v "${VolumeName}:/dst:ro" alpine sh -c "ls -lh /dst/diffusion_models /dst/text_encoders /dst/birefnet"

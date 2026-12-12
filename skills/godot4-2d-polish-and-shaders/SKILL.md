@@ -9,7 +9,13 @@ description: >-
 
 # Godot 4 2D Visual Polish, Shaders & Game Feel
 
-Modern Godot 4 2D recipes to make exported `GameAssetStudio` sprites and tiles look alive, grounded, and cohesive — full copy-ready `.gdshader` and `GameFeel.gd` code lives in [shaders_and_juice.md](./references/shaders_and_juice.md).
+For Studio-backed work, first check the connected release and capabilities using
+[the shared Studio workflow](../game-asset-studio/SKILL.md). In slim MCP, discover
+a tool before assuming it is unavailable. These 2D craft rules apply across
+editions; tool availability follows the connected installation.
+
+
+Modern Godot 4 2D recipes to make exported Spiffy Asset Studio sprites and tiles look alive, grounded, and cohesive — full copy-ready `.gdshader` and `GameFeel.gd` code lives in [shaders_and_juice.md](./references/shaders_and_juice.md).
 
 ---
 

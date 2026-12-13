@@ -2,6 +2,17 @@
 
 Spiffy Asset Studio (formerly Game Asset Studio) by JaySpiffy. [YouTube](https://www.youtube.com/@SpiffyAssetStudio) · [Discord](https://discord.gg/eqfqafX6vx)
 
+> **[Download Community 1.3 Beta](https://github.com/JaySpiffy/GameAssetStudio/releases/latest)**
+>
+> Under **Assets**, choose [`SpiffyAssetStudio-Community-1.3.0-preview.zip`](https://github.com/JaySpiffy/GameAssetStudio/releases/download/v1.3.0/SpiffyAssetStudio-Community-1.3.0-preview.zip). Skip the two **Source code** archives.
+>
+> **Install on Windows** with Docker Desktop running in Linux container mode.
+> 1. Extract the ZIP into a permanent folder you can write to.
+> 2. Open the extracted folder and double-click **Setup Spiffy Asset Studio.cmd**.
+> 3. Review the recommended settings and select **Install Studio**.
+>
+> [Check hardware requirements](#hardware--compatibility) · [Full setup instructions](#quickstart)
+
 This source preview is for local testing. Keep a backup of your projects and use a separate installation while testing.
 
 **Official repository:** [github.com/JaySpiffy/GameAssetStudio](https://github.com/JaySpiffy/GameAssetStudio) · by [JaySpiffy](https://github.com/JaySpiffy)
@@ -91,7 +102,7 @@ Spiffy Asset Studio **automatically detects your GPU architecture** at runtime (
 
 ### Windows guided setup
 
-1. Extract the ZIP into a permanent writable folder. Start [Docker Desktop](https://docs.docker.com/desktop/setup/install/windows-install/) with Linux containers.
+1. [Download the Community ZIP](https://github.com/JaySpiffy/GameAssetStudio/releases/latest) from **Assets** and extract it into a permanent writable folder. Start [Docker Desktop](https://docs.docker.com/desktop/setup/install/windows-install/) with Linux containers.
 2. Double-click **Setup Spiffy Asset Studio.cmd**. Review the recommended mode, image pack and optional Wan 2.2 animation models. Setup uses Python inside Docker.
 3. Select **Install Studio**. Leave the window open during the build and downloads. The browser opens once Studio connects.
 

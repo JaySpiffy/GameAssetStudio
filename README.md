@@ -1,10 +1,10 @@
-# Spiffy Asset Studio Community 1.3.0 Preview
+# Spiffy Asset Studio Community 1.3 Beta
 
 Spiffy Asset Studio (formerly Game Asset Studio) by JaySpiffy. [YouTube](https://www.youtube.com/@SpiffyAssetStudio) · [Discord](https://discord.gg/eqfqafX6vx)
 
 > **[Download Community 1.3 Beta](https://github.com/JaySpiffy/GameAssetStudio/releases/latest)**
 >
-> Under **Assets**, choose [`SpiffyAssetStudio-Community-1.3.0-preview.zip`](https://github.com/JaySpiffy/GameAssetStudio/releases/download/v1.3.0/SpiffyAssetStudio-Community-1.3.0-preview.zip). Skip the two **Source code** archives.
+> Under **Assets**, choose [`SpiffyAssetStudio-Community-1.3.0-preview.zip`](https://github.com/JaySpiffy/GameAssetStudio/releases/download/v1.3.0/SpiffyAssetStudio-Community-1.3.0-preview.zip). Skip the two **Source code** archives. The ZIP filename and dashboard say *Preview*; that's the same 1.3 Beta build.
 >
 > **Install on Windows** with Docker Desktop running in Linux container mode.
 > 1. Extract the ZIP into a permanent folder you can write to.
@@ -13,7 +13,7 @@ Spiffy Asset Studio (formerly Game Asset Studio) by JaySpiffy. [YouTube](https:/
 >
 > [Check hardware requirements](#hardware--compatibility) · [Full setup instructions](#quickstart)
 
-This source preview is for local testing. Keep a backup of your projects and use a separate installation while testing.
+This beta is for testing. Keep a backup of your projects and use a separate installation while testing.
 
 **Official repository:** [github.com/JaySpiffy/GameAssetStudio](https://github.com/JaySpiffy/GameAssetStudio) · by [JaySpiffy](https://github.com/JaySpiffy)
 
@@ -35,7 +35,7 @@ Open-source local 2D & 2.5D game asset production suite: hero sprites, 4/8-dir `
 >
 > Want to see what the Studio can make? The [Medieval Fantasy Mega Pack](https://jayspiffy.itch.io/medieval-fantasy-mega-pack-375-hand-painted-props-normal-maps) has a free 10-prop sample. Bug reports, feedback, and sharing the project help too.
 
-![Spiffy Asset Studio Create Hub](docs/evidence/slice18_ui_redesign/01_create_hub_hero_and_cards.png)
+![Spiffy Asset Studio Asset Library showing Moonrise Market sprites](docs/images/spiffy-asset-library.jpg)
 
 <table>
   <tr>
@@ -125,7 +125,7 @@ Desktop's Resources settings. [WSL configuration guide](https://learn.microsoft.
 
 ### 1. Start the Studio stack
 
-Extract this preview into a new folder and open a terminal there. Use a clean Docker host for this preview. The default Compose files share fixed container names, ports, image tags and model storage with earlier versions. Choose one command below.
+Extract this beta into a new folder and open a terminal there. Use a clean Docker host for this beta. The default Compose files share fixed container names, ports, image tags and model storage with earlier versions. Choose one command below.
 
 ```bash
 # Standard 16 GB+ VRAM & 64 GB RAM stack (ComfyUI :8188 | Studio UI :8190 | Audio Studio :8192):

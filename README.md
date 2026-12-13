@@ -1,6 +1,6 @@
 # Spiffy Asset Studio Community 1.3 Beta
 
-Spiffy Asset Studio (formerly Game Asset Studio) by JaySpiffy. [YouTube](https://www.youtube.com/@SpiffyAssetStudio) · [Discord](https://discord.gg/eqfqafX6vx)
+Spiffy Asset Studio (formerly Game Asset Studio) by JaySpiffy. [Website](https://spiffyassetstudio.com) · [YouTube](https://www.youtube.com/@SpiffyAssetStudio) · [Discord](https://discord.gg/eqfqafX6vx) · [itch.io](https://jayspiffy.itch.io/)
 
 > **[Download Community 1.3 Beta](https://github.com/JaySpiffy/GameAssetStudio/releases/latest)**
 >
@@ -21,6 +21,7 @@ This beta is for testing. Keep a backup of your projects and use a separate inst
 
 Open-source local 2D & 2.5D game asset production suite: hero sprites, 4/8-dir `Wan 2.2` & `MiniMax H3` (with synced 32 kHz stereo audio) animations, pluggable ComfyUI video workflows, 47-tile autotiles, 2D normal-map lighting, modular bone rigs, game audio, Godot 4 live-sync, and a 127-tool MCP server on a single 12–16 GB+ consumer GPU.
 
+[![Website](https://img.shields.io/badge/Website-spiffyassetstudio.com-5EE6C0?style=for-the-badge&logo=googlechrome&logoColor=white)](https://spiffyassetstudio.com) [![YouTube](https://img.shields.io/badge/YouTube-%40SpiffyAssetStudio-FF0000?style=for-the-badge&logo=youtube&logoColor=white)](https://www.youtube.com/@SpiffyAssetStudio) [![Discord](https://img.shields.io/badge/Discord-Join%20the%20community-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/eqfqafX6vx)
 [![Sponsor JaySpiffy](https://img.shields.io/badge/Sponsor-JaySpiffy-ea4aaa?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/JaySpiffy) [![Game Asset Store on itch.io](https://img.shields.io/badge/itch.io-Game%20Asset%20Store-FA5C5C?style=for-the-badge&logo=itchdotio&logoColor=white)](https://jayspiffy.itch.io/)
 [![GitHub Stars](https://img.shields.io/github/stars/JaySpiffy/GameAssetStudio?style=for-the-badge&logo=github)](https://github.com/JaySpiffy/GameAssetStudio/stargazers)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg?style=for-the-badge)](LICENSE)

@@ -35,27 +35,34 @@ Open-source local 2D & 2.5D game asset production suite: hero sprites, 4/8-dir `
 >
 > Want to see what the Studio can make? The [Medieval Fantasy Mega Pack](https://jayspiffy.itch.io/medieval-fantasy-mega-pack-375-hand-painted-props-normal-maps) has a free 10-prop sample. Bug reports, feedback, and sharing the project help too.
 
+<p align="center">
+  <img src="docs/images/readme-banner.gif" width="720" alt="Spiffy Asset Studio Community 1.3: a lighthouse keeper, a rescue ship and a potion shop, made with the Studio and playing in Godot 4"/>
+</p>
+
+<table>
+  <tr>
+    <td align="center"><img src="docs/images/anim-pippin-hover.gif" width="200" alt="Pippin the moth hovering"/><br/><sub><b>Flying</b> · hover loop</sub></td>
+    <td align="center"><img src="docs/images/anim-brine-idle.gif" width="200" alt="Brine the lighthouse keeper idling in the wind"/><br/><sub><b>Humanoid</b> · idle loop (Wan 2.2)</sub></td>
+    <td align="center"><img src="docs/images/anim-tideglass-swim.gif" width="200" alt="Tideglass the lanternfish swimming"/><br/><sub><b>Swimming</b> · swim cycle</sub></td>
+  </tr>
+</table>
+
+<p align="center">
+  <img src="docs/images/moonrise-cast.png" width="720" alt="The six pixel-art customers of Moonrise Market: Mira, Pippa, Bram, Opal, Moss and Sage"/><br/>
+  <sub><b>Moonrise Market cast</b> · pixel-art characters for a Godot 4 shop game</sub>
+</p>
+
+<table>
+  <tr>
+    <td width="33%"><img src="docs/images/game-moonrise-market.jpg" alt="Moonrise Market potion shop in Godot 4"/><br/><sub><b>Moonrise Market</b> · shop game</sub></td>
+    <td width="33%"><img src="docs/images/game-sunskip.jpg" alt="Sunskip rescue flight in Godot 4"/><br/><sub><b>Sunskip</b> · arcade flight</sub></td>
+    <td width="33%"><img src="docs/images/game-low-tide.jpg" alt="Low Tide lighthouse scene in Godot 4"/><br/><sub><b>Low Tide</b> · lighting scene</sub></td>
+  </tr>
+</table>
+
 ![Spiffy Asset Studio Asset Library showing Moonrise Market sprites](docs/images/spiffy-asset-library.jpg)
 
-<table>
-  <tr>
-    <td align="center"><img src="docs/evidence/slice9b/moss_knight_walk_e.gif" width="160" alt="Moss Knight Walk"/><br/><sub><b>Wan 2.2 Walk Cycle</b></sub></td>
-    <td align="center"><img src="docs/evidence/slice9b/moss_knight_attack_e.gif" width="160" alt="Moss Knight Attack"/><br/><sub><b>Lunge Strike Sheet</b></sub></td>
-    <td align="center"><img src="docs/evidence/slice9b/iron_boar_walk_e.gif" width="160" alt="Iron Boar Walk"/><br/><sub><b>Quadruped Stride</b></sub></td>
-    <td align="center"><img src="docs/evidence/slice9b/storm_owl_idle_e.gif" width="160" alt="Storm Owl Idle"/><br/><sub><b>Flying Creature Loop</b></sub></td>
-  </tr>
-</table>
-
-<table>
-  <tr>
-    <td width="50%"><img src="docs/evidence/slice19_studio_ux/01_split_4dir_above_fold.png" alt="4/8-Dir Character Studio"/><br/><sub><b>4/8-Direction Character &amp; Turntable Studio</b></sub></td>
-    <td width="50%"><img src="docs/evidence/slice19_studio_ux/04_tabbed_workbench_lighting_and_hotkeys.png" alt="Refine Workbench & 2D Lighting"/><br/><sub><b>Refine Workbench, Pixel Editor &amp; Live 2D Normal Lighting</b></sub></td>
-  </tr>
-  <tr>
-    <td width="50%"><img src="docs/evidence/slice12_13/slice12_modular_rig_and_transitions_proof.png" alt="Modular 2D Skeletal Rig"/><br/><sub><b>Modular 2D Bone Rigs &amp; Equipment Slots</b></sub></td>
-    <td width="50%"><img src="docs/evidence/slice7/godot_world_tilemap_1080p.png" alt="Godot 4 World Tilemap"/><br/><sub><b>Seamless World Tiles, 47-Tile Blob Atlases &amp; Godot 4 Export</b></sub></td>
-  </tr>
-</table>
+<sub>Art made locally with Spiffy Asset Studio 1.3 (AI-generated). The example games run in Godot 4; their code was written with AI coding agents.</sub>
 
 ---
 

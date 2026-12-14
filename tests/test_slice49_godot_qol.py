@@ -93,7 +93,7 @@ def test_trimmed_atlas_maxrects_packing_and_exact_godot_margin_roundtrip() -> No
         "animations/hero_walk_sheet.png",
         "res://assets/hero",
     )
-    assert clip_name == "walk"
+    assert clip_name == "hero_walk"
     assert "margin = Rect2(" in tres
     assert "filter_clip = true" in tres
 

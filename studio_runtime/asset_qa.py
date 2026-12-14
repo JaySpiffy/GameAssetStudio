@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import re
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -22,7 +23,7 @@ try:
 except ImportError:
     import character_identity as ci  # type: ignore[no-redef]
 
-QA_FORMAT_VERSION = 8
+QA_FORMAT_VERSION = 13
 POSE_KINDS = tuple(sorted(ci.CHARACTER_KIT_POSES, key=len, reverse=True))
 
 
@@ -423,7 +424,16 @@ def run_vlm_semantic_qa(
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=float(timeout_s)) as resp:
+        from ipaddress import ip_address
+        from urllib.parse import urlsplit
+        host = (urlsplit(url).hostname or "").rstrip(".")
+        try:
+            local = ip_address(host).is_loopback
+        except ValueError:
+            local = host == "localhost"
+        open_request = (urllib.request.build_opener(urllib.request.ProxyHandler({})).open
+                        if local else urllib.request.urlopen)
+        with open_request(req, timeout=float(timeout_s)) as resp:
             doc = json.loads(resp.read().decode("utf-8"))
         content = doc["choices"][0]["message"]["content"]
         if isinstance(content, list):
@@ -680,7 +690,7 @@ def analyze_backdrop_seam_qa(im_or_path: Path | Image.Image) -> dict[str, Any]:
     # 1px left-right wrap RGB MAD
     lr_delta = float(np.abs(arr[:, 0, :] - arr[:, -1, :]).mean())
     # Compare wrap-seam jump vs typical horizontal neighbor gradient inside the image
-    inner_dx = float(np.abs(arr[:, 1:, :] - arr[:, :-1, :]).mean())
+    inner_dx = float(np.median(np.abs(np.diff(arr, axis=1)).mean(axis=(0, 2))))
     band_w = max(2, min(6, w // 32))
     band_delta = float(np.abs(arr[:, :band_w, :].mean(axis=1) - arr[:, -band_w:, :].mean(axis=1)).mean())
     # Horizon / row-wise worst 20% slice jump (catches misaligned ground/sky lines)
@@ -689,12 +699,13 @@ def analyze_backdrop_seam_qa(im_or_path: Path | Image.Image) -> dict[str, Any]:
     jump_ratio = round(lr_delta / max(1.5, inner_dx), 2)
 
     flags: list[str] = []
-    if lr_delta > 26.0 or (band_delta > 28.0 and jump_ratio > 3.5):
+    if lr_delta > 26.0 or (band_delta > 28.0 and jump_ratio > 3.5) or lr_delta > max(6, inner_dx * 5):
         flags.append("backdrop_horizontal_seam")
     if p90_row_delta > 48.0 and jump_ratio > 2.8:
         flags.append("backdrop_horizon_mismatch")
     return {
         "seam_delta": round(lr_delta, 2),
+        "median_step": round(inner_dx, 3),
         "band_delta": round(band_delta, 2),
         "p90_row_delta": round(p90_row_delta, 2),
         "band_jump_ratio": jump_ratio,
@@ -762,6 +773,7 @@ _STILL_BLOCKED_PASS_FLAGS = frozenset({
 })
 
 _FULL_BLEED_ASSET_CATEGORIES = frozenset({
+    "poster", "title_screen", "title_card",
     "world_backdrop",
     "backdrop",
     "stage_backdrop",
@@ -889,6 +901,7 @@ def analyze_still_qa(
     max_palette: int = 32,
     anchor: str = "center",
     asset_category: str = "",
+    fixed_poster: bool = False,
 ) -> dict[str, Any]:
     """Analyze a transparent still sprite PNG or Image for framing, alpha, palette, pose delta, 64px readability, and collage grids."""
     src_is_img = isinstance(png_path, Image.Image)
@@ -901,7 +914,7 @@ def analyze_still_qa(
         fg_count = int(fg.sum())
         foreground_pct = round(fg_count / max(1, alpha.size) * 100.0, 2)
         cat_low = str(asset_category or "").strip().lower()
-        is_full_bleed = cat_low in _FULL_BLEED_ASSET_CATEGORIES
+        is_full_bleed = fixed_poster or cat_low in _FULL_BLEED_ASSET_CATEGORIES
 
         clipped_edges: list[str] = []
         if fg_count > 0 and not is_full_bleed:
@@ -957,7 +970,7 @@ def analyze_still_qa(
         pixel_qa = analyze_pixel_art_quality(rgba, max_palette=max_palette) if pixel_art else None
         backdrop_seam = (
             analyze_backdrop_seam_qa(rgba)
-            if cat_low in ("world_backdrop", "backdrop", "stage_backdrop")
+            if not fixed_poster and cat_low in ("world_backdrop", "backdrop", "stage_backdrop")
             else None
         )
     finally:
@@ -1071,7 +1084,9 @@ def analyze_still_qa(
         "human_review_required": True,
         "qa_advisory": _build_advisory(qa_grade, flags),
         "qa_flags": flags,
+        "tiling_penalty": 22 if backdrop_seam and backdrop_seam.get("flagged") else 0,
         "qa_metrics": {
+            "tiling_penalty": 22 if backdrop_seam and backdrop_seam.get("flagged") else 0,
             "foreground_pct": foreground_pct,
             "clipped_edges": clipped_edges,
             "stray_islands": stray_islands,
@@ -1490,7 +1505,14 @@ def analyze_animation_qa(sheet_path: Path, anim_json: dict[str, Any], ref_png_pa
         score = min(score, 50)
 
     from studio_runtime.animation_head_review import review_heads
-    head_review = review_heads(frame_pils, anim_json, sheet_path, ref_png_path)
+    from studio_runtime.visual_review import extra_subjects
+    extra = extra_subjects(frame_pils)
+    if extra:
+        flags.append("extra_figure_suspected")
+        score = min(score, 49)
+        head_review = {"status": "not_assessed", "reason": "Multiple possible subjects", "frames": extra}
+    else:
+        head_review = review_heads(frame_pils, anim_json, sheet_path, ref_png_path)
     if head_review.get("changed_frames"):
         flags.append("head_identity_review")
         score -= 15
@@ -1511,7 +1533,7 @@ def analyze_animation_qa(sheet_path: Path, anim_json: dict[str, Any], ref_png_pa
     # collapse may change shape dramatically, so only compare shape on walks.
     if (anim_json.get("bodyType") or (motion_policy["required"] and walk)) and not is_imported_sheet and not preserve_sparse:
         silhouette = _walk_silhouette_review(frame_pils, ref_png_path)
-        if silhouette.get("extra_component_frames"):
+        if not extra and silhouette.get("extra_component_frames"):
             flags.append("extra_figure_suspected")
             score = min(score, 49)
         if walk and motion_policy["required"] and silhouette.get("sustained_mismatch"):
@@ -1674,6 +1696,13 @@ def run_job_qa_sync(
             manifest_asset_category = ""
 
     ref_key = str(ref_hero_path) if ref_hero_path and ref_hero_path.is_file() else ""
+    try:
+        summary = json.loads((job_dir / "batch_summary.json").read_text(encoding="utf-8-sig"))
+        fallbacks = {row.get("name") for row in summary.get("stills", []) if row.get("colour_revision_fallback")}
+    except (OSError, ValueError, AttributeError, TypeError):
+        fallbacks = set()
+    from studio_runtime import visual_review
+    prompts = {s.get("name"): str(s.get("brief") or s.get("prompt") or "") for s in m_data.get("stills", []) if isinstance(s, dict)}
     results: dict[str, dict[str, Any]] = {}
     still_siblings: list[tuple[str, Path, str]] = []
 
@@ -1693,11 +1722,11 @@ def run_job_qa_sync(
             is_pixel_still = manifest_pixel_art or ("_pixel" in target.name.lower())
             pk = infer_pose_kind(str(asset.get("name") or ""))
             eff_cat = str(asset.get("asset_category") or manifest_asset_category or "").strip().lower()
-            inputs = _qa_input_signature([ref_hero_path], [m_data, manifest_max_palette, eff_cat, manifest_anchor])
+            inputs = _qa_input_signature([ref_hero_path], [m_data, manifest_max_palette, eff_cat, manifest_anchor, asset.get("name") in fallbacks])
             if (
                 not force
                 and isinstance(prev, dict)
-                and prev.get("_qa_ver") == QA_FORMAT_VERSION
+                and prev.get("_qa_ver") == QA_FORMAT_VERSION and "visual_review" in prev
                 and prev.get("_mtime_ns") == mtime_ns
                 and ("_size" not in prev or prev.get("_size") == fsize)
                 and prev.get("_ref_hero", "") == ref_key
@@ -1707,8 +1736,14 @@ def run_job_qa_sync(
             ):
                 results[aid] = prev
             else:
+                prompt = prompts.get(asset.get("name"), str(asset.get("name") or ""))
+                fixed = bool(re.search(r"\b(poster|title screen|title card|fixed illustration)\b", prompt, re.I)
+                             or re.search(r"(^|_)(title|poster)($|_)", str(asset.get("name")), re.I))
+                if re.search(r"\b(tileable|seamless|scrolling loop|wraparound)\b", prompt, re.I):
+                    fixed = False
                 qa = analyze_still_qa(
                     target,
+                    fixed_poster=fixed,
                     ref_png_path=ref_hero_path if ref_key else None,
                     pose_kind=pk,
                     pixel_art=is_pixel_still,
@@ -1716,6 +1751,25 @@ def run_job_qa_sync(
                     anchor=str(asset.get("anchor") or manifest_anchor),
                     asset_category=eff_cat,
                 )
+                ref = None
+                if ref_key:
+                    with Image.open(ref_hero_path) as src:
+                        ref = src.convert("RGBA")
+                        ref.info["source"] = ref_key
+                with Image.open(target) as src:
+                    qa["_review"] = visual_review.still(src, prompt, ref, fixed or eff_cat in _FULL_BLEED_ASSET_CATEGORIES)
+                if asset.get("name") in fallbacks:
+                    qa["_review"]["status"] = "flagged"
+                    qa["_review"]["findings"].append({"frame":0, "code":"colour_revision_fallback",
+                        "reason":"Could not isolate the requested pigment. Returned the original unchanged."})
+                seam = (qa.get("qa_metrics") or {}).get("backdrop_seam")
+                if seam and seam.get("flagged"):
+                    qa["_review"]["status"] = "flagged"
+                    qa["_review"]["checks"].append("horizontal wrap")
+                    qa["_review"]["findings"].append({
+                        "frame": 0, "code": "horizontal_wrap",
+                        "reason": f"Horizontal edges do not match (mean edge difference {seam['seam_delta']}).",
+                    })
                 if enable_vlm:
                     vlm_res = run_vlm_semantic_qa(target, prompt_hint=str(asset.get("name") or ""))
                     qa["vlm_semantic"] = vlm_res
@@ -1782,7 +1836,7 @@ def run_job_qa_sync(
             if (
                 not force
                 and isinstance(prev, dict)
-                and prev.get("_qa_ver") == QA_FORMAT_VERSION
+                and prev.get("_qa_ver") == QA_FORMAT_VERSION and "visual_review" in prev
                 and prev.get("_mtime_ns") == mtime_ns
                 and ("_size" not in prev or prev.get("_size") == fsize)
                 and prev.get('_inputs') == inputs
@@ -1791,6 +1845,13 @@ def run_job_qa_sync(
                 results[aid] = prev
             else:
                 qa = analyze_animation_qa(sheet_p, anim_json, ref_png_path=animation_ref)
+                try:
+                    with Image.open(sheet_p) as sheet:
+                        cells = [sheet.crop((fr["x"], fr["y"], fr["x"]+fr["w"], fr["y"]+fr["h"]))
+                                 for fr in anim_json["frames"]]
+                    qa["_review"] = visual_review.motion(cells, name + " " + str(anim_json.get("action") or ""), animation_ref, anim_json.get("bodyType"))
+                except (ValueError, KeyError, OSError, TypeError):
+                    qa["_review"] = visual_review.review([], [(0, "unreadable_frames", "Cannot inspect motion frames.")])
                 qa["_qa_ver"] = QA_FORMAT_VERSION
                 qa["_mtime_ns"] = mtime_ns
                 qa["_size"] = fsize
@@ -1833,8 +1894,15 @@ def run_job_qa_sync(
                 if pair_iou >= 0.86 or (pair_iou >= 0.82 and pair_mad < 24.0):
                     qa_j = results.get(aid_j)
                     if isinstance(qa_j, dict) and "pose_duplicate_collapse" not in qa_j.get("qa_flags", []):
+                        # A cached pose may gain a sibling after its original review.
+                        # Reapply the visual findings once, after the technical penalty.
+                        if "technical_checks" in qa_j:
+                            checks = qa_j["technical_checks"]
+                            qa_j["qa_score"] = checks["score"]
+                            qa_j["qa_flags"] = list(checks["flags"])
+                            qa_j["_review"] = qa_j["visual_review"]
                         qa_j.setdefault("qa_flags", []).append("pose_duplicate_collapse")
-                        qa_j["qa_score"] = max(0, int(qa_j.get("qa_score", 100)) - 24)
+                        qa_j["qa_score"] = max(0, int(qa_j["qa_score"]) - 24)
                         qm = qa_j.setdefault("qa_metrics", {})
                         qm["duplicate_of"] = aid_i
                         qm["duplicate_iou"] = round(pair_iou, 4)
@@ -1845,17 +1913,24 @@ def run_job_qa_sync(
     counts = {"pass": 0, "warn": 0, "fail": 0}
     scores: list[int] = []
     for qa in results.values():
+        if "_review" in qa:
+            visual_review.attach(qa, qa.pop("_review"))
+        elif not visual_review.approved(qa.get("visual_review")):
+            # Earlier cached reports exposed non-perfect technical scores.
+            qa["qa_score"] = None
         g = str(qa.get("qa_grade") or "warn")
         counts[g] = counts.get(g, 0) + 1
-        if qa.get("qa_score") is not None:
-            scores.append(int(qa["qa_score"]))
+        if qa.get("technical_checks"):
+            scores.append(int(qa["technical_checks"]["score"]))
 
     summary = {
         "total_checked": len(results),
         "pass": counts["pass"],
         "warn": counts["warn"],
         "fail": counts["fail"],
-        "avg_score": round(sum(scores) / len(scores), 1) if scores else None,
+        "avg_score": None,
+        "technical_average": round(sum(scores) / len(scores), 1) if scores else None,
+        "visual_flagged": sum(bool(a.get("visual_review", {}).get("findings")) for a in results.values()),
         "human_review_required": True,
         "updated_at": datetime.now(timezone.utc).isoformat(),
     }
@@ -1864,3 +1939,24 @@ def run_job_qa_sync(
 
     resource_locks.atomic_write_json(report_path, payload)
     return payload
+
+
+def deep_still_context(ctx):
+    """Use the source job's intended display surface in the workbench too."""
+    root = Path(ctx["root_dir"])
+    try:
+        data = json.loads((root / "manifest.json").read_text(encoding="utf-8-sig"))
+    except (ValueError, OSError):
+        data = {}
+    defaults = data.get("defaults") or {}
+    name = ctx["item_id"].split(":")[-1]
+    row = next((s for s in data.get("stills", []) if s.get("name")==name), {})
+    profile = defaults.get("profileSnapshot") or {}
+    cat = next((r.get("assetCategory") or r.get("asset_category") for r in (row, defaults, profile, data)
+                if isinstance(r,dict) and (r.get("assetCategory") or r.get("asset_category"))), "")
+    if "backdrop" in str(defaults.get("profile","")).lower() or "backdrop" in ctx["target_type"]:
+        cat = cat or "world_backdrop"
+    text = " ".join([name, str(row.get("brief","")), str(row.get("prompt",""))]).replace("_"," ")
+    fixed = bool(re.search(r"\b(poster|title screen|title card|fixed illustration)\b", text, re.I)
+                 and not re.search(r"\b(tileable|seamless|scrolling loop|wraparound)\b", text,re.I))
+    return dict(asset_category=cat, fixed_poster=fixed)

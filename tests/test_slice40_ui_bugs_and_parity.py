@@ -21,15 +21,17 @@ CSS_DIR = UI_DIR / "static" / "css"
 JS_DIR = UI_DIR / "static" / "js"
 
 
-def test_builtin_profiles_covers_all_17_shipped_profiles() -> None:
+def test_builtin_profiles_covers_all_19_shipped_profiles() -> None:
     shipped = {p.name for p in (STUDIO_ROOT / "profiles").glob("*.json")}
-    assert len(ui_server.BUILTIN_PROFILES) == 17
+    assert len(ui_server.BUILTIN_PROFILES) == 19
     assert ui_server.BUILTIN_PROFILES.issubset(shipped)
     for fname in (
         "arcade_fighter_sprite.json",
         "arcade_stage_backdrop.json",
         "pixel_ortho_prop.json",
         "topdown_rpg_sprite.json",
+        "topdown_prop_sprite.json",
+        "overhead_90_prop.json",
     ):
         assert fname in ui_server.BUILTIN_PROFILES
 

@@ -156,8 +156,8 @@ async def test_animate_endpoints_move_defaults_4_48_and_keyframes(
             manifest = jobs_root / (await res.json())["job_id"] / "manifest.json"
             item = json.loads(manifest.read_text(encoding="utf-8"))["animations"][0]
             assert item.get("bodyArchetype") == expected
-            assert item["motionControl"] == ("none" if expected else "auto")
-            assert bool(item.get("anchorWalkLoop")) == (expected is None)
+            assert item["motionControl"] == "auto"
+            assert item.get("anchorWalkLoop") is True
 
         src = {"sourceJobId": src_job, "sourceFile": "fighter_idle.png"}
         res = await client.post("/api/run/animate/batch", json={
@@ -418,7 +418,7 @@ def test_dashboard_long_frame_choices_and_default():
 
     html = (ROOT / "studio_ui/index.html").read_text(encoding="utf-8")
     menu = html.split('id="animFramesSel"', 1)[1].split("</select>", 1)[0]
-    assert re.findall(r'<option value="(\d+)"', menu) == ["6", "8", "12", "16", "24", "32", "48"]
+    assert re.findall(r'<option value="(\d+)"', menu) == ["4", "6", "8", "12", "16", "24", "32", "48"]
     assert menu.count("selected") == 1 and 'value="16" selected' in menu
     assert 'id="animFramesHint"' in html
     cell_field = html.split('id="animCellSizeSel"', 1)[1].split("</div>", 1)[0]

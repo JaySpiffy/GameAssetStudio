@@ -18,7 +18,7 @@ A saved confirmation does not grant rights to another user. Use Wan if unsure.
 For the nine body types and tricky creatures, see the
 [motion guide](references/animation_qa.md#choosing-motion).
 
-Start with `get_studio_status` and `list_profiles`. Community 1.3.0 reports
+Start with `get_studio_status` and `list_profiles`. Community 1.3.1 reports
 `release_version`; older servers may only report legacy `server_version` and
 `schema_version`. Check capabilities and discovered schemas, not tool counts or
 slice numbers, before choosing a workflow. Full MCP remains the default.
@@ -27,6 +27,20 @@ In slim mode, call `discover_studio_tools()` for categories, then search a tool
 name or category. Invoke unadvertised tools with `call_studio_tool(tool_name,
 arguments)`. Missing from the initial list does not mean unsupported.
 Use only tools registered by the connected installation.
+
+Use `animation_mode="keyframe_sprites"` for 4–6 poses. See [reroll and span repair](references/directional_qa.md).
+
+## Wan animation quality
+
+Use the buttons in Animation Studio or Directional Character. For MCP, keep `preset` for the action and pass `quality_tier`, `cell_size`, `target_frames`, `pixel_art_grid` in this order.
+
+- Fast Preview (480 px, 4 steps) — `fast480`, 256, 8, 0.
+- High Detail 2D (640 px, 20 steps) — `high20`, 512, 12, 0 for painted HD-2D.
+- Retro Pixel (64px) — `fast480`, 256, 8, 64 for chunky pixel art only.
+
+For directional kits set `anim_mode="gpu_wan"` and use `pixel_crisp` instead of grid. Only Retro uses true.
+
+## References
 
 Read only the reference needed for the current task:
 

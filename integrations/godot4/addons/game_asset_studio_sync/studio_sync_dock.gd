@@ -312,6 +312,8 @@ func _sync_selected() -> void:
 		if not is_import and FileAccess.file_exists(res_path) and not expected_sha.is_empty():
 			var local_sha := FileAccess.get_sha256(res_path).to_lower()
 			if local_sha == expected_sha:
+				if res_path.ends_with(".png") and not _valid_import(res_path):
+					reimport_textures.append(res_path)
 				skipped += 1
 				continue
 
@@ -345,27 +347,74 @@ func _sync_selected() -> void:
 			_log("Write failed: %s" % res_path)
 			continue
 		fh.store_buffer(payload)
+		fh.flush()
+		var write_error := fh.get_error()
 		fh.close()
+		if write_error != OK:
+			failed += 1
+			_log("Write error %s on %s" % [error_string(write_error), res_path])
+			continue
 		downloaded += 1
 
-		if res_path.ends_with(".png"):
-			reimport_textures.append(res_path)
+		var source := res_path.trim_suffix(".import")
+		if source.ends_with(".png") and source not in reimport_textures:
+			reimport_textures.append(source)
 
+	if downloaded > 0 or not reimport_textures.is_empty():
+		failed += await _trigger_rescan(reimport_textures)
 	_set_busy(false)
-	if downloaded > 0:
-		_trigger_rescan(reimport_textures)
-	_log(
-		"Sync complete (%s): %d updated, %d unchanged, %d errors."
-		% [target_id, downloaded, skipped, failed]
-	)
+	var outcome := "Sync failed" if failed > 0 else "Sync complete"
+	_log("%s (%s): %d updated, %d unchanged, %d errors." % [outcome, target_id, downloaded, skipped, failed])
 
 
-func _trigger_rescan(reimport_paths: Array[String] = []) -> void:
-	if _editor_interface == null:
-		return
+func _valid_import(path: String) -> bool:
+	var config := ConfigFile.new()
+	if config.load(path + ".import") != OK or not config.get_value("remap", "valid", true):
+		return false
+	var artifact := String(config.get_value("remap", "path", ""))
+	if artifact.is_empty() and config.has_section("remap"):
+		for key in config.get_section_keys("remap"):
+			if key.begins_with("path.") and OS.has_feature(key.trim_prefix("path.")):
+				artifact = String(config.get_value("remap", key))
+				break
+	if artifact.is_empty() or not FileAccess.file_exists(artifact):
+		return false
+	return FileAccess.get_modified_time(artifact) >= FileAccess.get_modified_time(path)
+
+
+func _trigger_rescan(reimport_paths: Array[String] = []) -> int:
+	if _editor_interface == null or _editor_interface.get_resource_filesystem() == null:
+		_log("Reimport failed. Editor filesystem is unavailable.")
+		return 1
 	var fs := _editor_interface.get_resource_filesystem()
-	if fs == null:
-		return
-	fs.scan()
-	if not reimport_paths.is_empty():
-		fs.reimport_files(PackedStringArray(reimport_paths))
+	var deadline := Time.get_ticks_msec() + 30000
+	for phase in range(2):
+		if phase == 1:
+			fs.scan()
+			await get_tree().process_frame
+		while fs.is_scanning():
+			if Time.get_ticks_msec() > deadline:
+				_log("Reimport failed. Filesystem scan timed out.")
+				return 1
+			await get_tree().process_frame
+	if reimport_paths.is_empty():
+		return 0
+	# is_scanning() can turn false before the editor publishes new entries.
+	# Wait for the files themselves before calling reimport_files on a first sync.
+	for path in reimport_paths:
+		while true:
+			var folder := fs.get_filesystem_path(path.get_base_dir())
+			if folder != null and folder.find_file_index(path.get_file()) >= 0:
+				break
+			if Time.get_ticks_msec() > deadline:
+				_log("Reimport failed for %s. Editor did not index the file." % path)
+				return 1
+			await get_tree().process_frame
+	# reimport_files returns void. Check the result on disk and bypass the resource cache.
+	fs.reimport_files(PackedStringArray(reimport_paths))
+	var errors := 0
+	for path in reimport_paths:
+		if not _valid_import(path) or ResourceLoader.load(path, "Texture2D", ResourceLoader.CACHE_MODE_IGNORE) == null:
+			errors += 1
+			_log("Reimport failed for %s. Check its import settings and the editor Output panel." % path)
+	return errors

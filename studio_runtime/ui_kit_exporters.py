@@ -1575,7 +1575,8 @@ def export_ui_kit_pack(
 
         pascal = engine_integrations.safe_cs_identifier(f"ImportUIKit_{slug}", "ImportUIKit")
         cs_rel = f"unity/Assets/Editor/{pascal}.cs"
-        ugui_cs = f'''#if UNITY_EDITOR
+        ugui_cs = f'''#if UNITY_EDITOR && (UNITY_UGUI || SPIFFY_UGUI)
+// Define SPIFFY_UGUI after installing com.unity.ugui to enable the prefab menu.
 using System;
 using UnityEditor;
 using UnityEngine;
@@ -1688,7 +1689,9 @@ public static class {pascal}
         )
         engine_files.extend(s for s in import_sidecars if s not in engine_files)
 
+    from studio_runtime import model_ledger
     manifest_out = {
+        "model_ledger": model_ledger.derived("ui_kit", kit, kits_root.parent / "studio_jobs", [c["id"] for c in comps if c["id"] in exported_rel_map]),
         "schema_version": 1,
         "pack_id": pack_id,
         "kit_id": kit["id"],

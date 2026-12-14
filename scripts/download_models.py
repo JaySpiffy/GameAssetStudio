@@ -32,7 +32,7 @@ import urllib.request
 ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
-from studio_runtime.model_integrity import verify_file
+from studio_runtime.model_integrity import pin_downloads, verify_file
 
 DOWNLOADS: list[dict[str, Any]] = [
     # --- Core Qwen-Image-Edit-2511 & shared Qwen TE/VAE (Apache 2.0) ---
@@ -353,6 +353,9 @@ VALID_GROUPS = ("all", "core", "aa", "flux", "birefnet", "anim", "anim_nvfp4", "
 VALID_PRESETS = ("starter", "blackwell", "anim", "minimax_h3", "full")
 
 
+pin_downloads(DOWNLOADS)
+
+
 def select_items(preset: str | None, target: str | None) -> list[dict[str, Any]]:
     if preset:
         p = preset.strip().lower()
@@ -585,7 +588,7 @@ def main(argv: list[str] | None = None) -> int:
         known = {item['rel_dest'] for item in DOWNLOADS}
         if set(checksums)-known:
             raise ValueError('Checksum manifest contains paths outside the Community model catalog')
-    items = [{**item, 'sha256': checksums.get(item['rel_dest'], item.get('sha256','')) if args.verification=='sha256' else ''} for item in items]
+    items = [{**item, 'sha256': checksums.get(item['rel_dest'], item.get('sha256','')) if args.verification=='sha256' else item.get('sha256', '')} for item in items]
     if args.verify_only:
         failed = False
         for item in items:

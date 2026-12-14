@@ -906,7 +906,11 @@ class AudioEngineManager:
                     try:
                         if self.active_model_name != engine:
                             self.unload_sync()
-                            self.active_model_obj = self._load_music_sync()
+                            from studio_runtime.model_ledger import observe_weight_load
+                            folder = self.models_dir / AUDIO_ENGINES[engine]["local_subdir"]
+                            with observe_weight_load(folder) as weights:
+                                self.active_model_obj = self._load_music_sync()
+                            self._music_weight_receipt = list(weights)
                             self.active_model_name = engine
 
                         _, ac_inf, dit_handler, _device = self.active_model_obj
@@ -954,6 +958,7 @@ class AudioEngineManager:
                                 "variant": idx + 1,
                                 "seed": vseed,
                                 "raw_wav_path": str(out_p),
+                                "executed_weights": getattr(self, "_music_weight_receipt", []),
                                 "duration_s": round(arr_chk.shape[0] / float(max(1, sr_chk)), 3),
                             })
                         dit_handler = None

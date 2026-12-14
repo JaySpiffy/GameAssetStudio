@@ -43,6 +43,7 @@ STUDIO_ROOT = Path(__file__).resolve().parent.parent
 if str(STUDIO_ROOT) not in sys.path:
     sys.path.insert(0, str(STUDIO_ROOT))
 
+from studio_runtime import model_ledger
 from studio_runtime import gpu_caps, video_workflow_adapters  # noqa: E402
 
 DEFAULT_URL = os.environ.get("COMFYUI_URL", "http://127.0.0.1:8188")
@@ -89,6 +90,10 @@ def prepare_reference_image(
 
 def http_json(url: str, data: dict | None = None, timeout: int = 120) -> dict:
     if data is not None and url.rstrip('/').endswith('/prompt'):
+        # ComfyUI sends node and progress events only to the submitting client.
+        monitor = os.environ.get("STUDIO_COMFY_CLIENT_ID")
+        if monitor:
+            data = {**data, "client_id": monitor}
         from studio_runtime.execution_policy import gpu_first_enabled, release_host_cutout
         if gpu_first_enabled():
             release_host_cutout()
@@ -1693,6 +1698,7 @@ def wait_for_prompt(base_url: str, prompt_id: str, timeout_s: int = 900) -> dict
             if status.get("status_str") == "error":
                 raise RuntimeError(f"ComfyUI execution error: {json.dumps(status, indent=2)}")
             if entry.get("outputs"):
+                model_ledger.capture(entry, prompt_id)
                 return entry
         elapsed = time.monotonic() - t0
         interval = 0.08 if elapsed < 2.0 else (0.15 if elapsed < 15.0 else 0.35)
@@ -2070,6 +2076,17 @@ def _has_studio_sage_patch_node(base_url: str) -> bool:
     return ok
 
 
+def _control_body(requested, prompt):
+    """Infer legacy four-legged motion without applying four legs to insects."""
+    requested = str(requested or "auto").lower()
+    if requested != "auto":
+        return requested
+    if re.search(r"\b(?:mechanical|steam|robotic)[ -]walker\b", prompt, re.I):
+        return "multi_legged"
+    dc = _import_runtime_module("directional_character")
+    return "quadruped" if dc.resolve_motion_body(None, prompt, "", "auto") == "quadruped" else "auto"
+
+
 def _is_non_humanoid_creature(prompt: str, negative: str = "", body_type: str = "auto") -> bool:
     """Respect the resolved body. Only older manifests need prompt inference."""
     dc = _import_runtime_module("directional_character")
@@ -2123,6 +2140,10 @@ def _infer_motion_control_action(name: str, explicit_action: str = "", motion_co
     if mc in ("none", "off", "disabled"):
         return None
     exp = str(explicit_action or "").strip().lower()
+    if exp in ("tap", "ram"):
+        return "attack"
+    if exp == "land":
+        return "land"
     if exp == "walk_cycle":
         exp = "walk"
     if exp in _ACTIVE_MOTION_CONTROL_ACTIONS:
@@ -2306,6 +2327,7 @@ def run_wan_motion_controlled_clip(
     prefix: str,
     *,
     facing: str = "e",
+    anchor_rgba: Image.Image | None = None,
     end_uploaded: str | None = None,
     motion_control: str = "auto",
     body_type: str = "auto",
@@ -2320,15 +2342,18 @@ def run_wan_motion_controlled_clip(
 ) -> tuple[list[dict], float, str]:
     """Use available automatic control; never silently ignore explicit pose/backend requests."""
     mc_req = str(motion_control or "auto").strip().lower()
+    body_type = _control_body(body_type, prompt_text)
     non_humanoid = _is_non_humanoid_creature(prompt_text, negative_text, body_type)
-    if non_humanoid and (custom_pose_keyframes or mc_req in ('fun_control', 'vace')):
+    from studio_runtime import sprite_keys
+    walker = body_type in sprite_keys.WALKERS
+    if non_humanoid and (custom_pose_keyframes or (not walker and mc_req in ('fun_control', 'vace'))):
         raise ValueError('Existing pose guidance uses humanoid COCO-18 joints; this creature anatomy is unsupported. Use endpoint-conditioned animation without human pose control.')
-    if end_uploaded and custom_pose_keyframes:
+    if end_uploaded and end_uploaded != start_uploaded and custom_pose_keyframes:
         raise ValueError('The existing pose-control path cannot combine custom keyframes with an end image. Select endpoint conditioning or pose guidance explicitly.')
     eff_sage = str(sage_attention or "none").strip().lower()
     if eff_sage in ("auto", "on", "true", "cuda_fp16", "triton") and not _has_studio_sage_patch_node(base_url):
         eff_sage = "none"
-    if mc_req == "auto" and non_humanoid:
+    if mc_req == "auto" and non_humanoid and not walker:
         ctrl_info = {"backend": None}
     else:
         ctrl_info = _discover_wan_control_model(base_url) if mc_req not in ("none", "off", "disabled") else {"backend": None}
@@ -2337,7 +2362,7 @@ def run_wan_motion_controlled_clip(
         raise RuntimeError(f'Requested {mc_req} backend is unavailable; install its supported weights explicitly or select another mode. No I2V substitution was run.')
     if custom_pose_keyframes and backend not in ('fun_control', 'vace'):
         raise RuntimeError('Custom pose keyframes require an available compatible control backend; no unguided substitution was run.')
-    if end_uploaded and backend in ('fun_control', 'vace'):
+    if end_uploaded and end_uploaded != start_uploaded and backend in ('fun_control', 'vace'):
         if mc_req == 'auto':
             backend = None  # Preserve the requested endpoint via the existing FLF path.
         else:
@@ -2347,19 +2372,20 @@ def run_wan_motion_controlled_clip(
         pc_mod = _import_runtime_module("pose_control")
         t0 = time.perf_counter()
         with tempfile.TemporaryDirectory(prefix="gas_wan_pose_") as td:
-            # Thick 10px COCO-18 OpenPose skeleton drives joint motion without overwriting bulky character silhouettes
-            # (unlike depth silhouettes which force thick golems/knights to shrink to mannequin body width).
-            pose_paths = pc_mod.render_action_pose_sequence(
-                action,
-                Path(td),
-                frame_count=frames,
-                width=width,
-                height=height,
-                facing=facing,
-                style="openpose",
-                custom_pose_keyframes=custom_pose_keyframes,
-                return_to_start=return_to_start,
-            )
+            close = return_to_start or bool(end_uploaded and end_uploaded == start_uploaded)
+            if anchor_rgba is not None and not custom_pose_keyframes and action in (
+                    *sprite_keys.ACTIONS, *sprite_keys.ALIASES):
+                pose_paths = sprite_keys.control_sequence(
+                    anchor_rgba, action, Path(td), frames, walker, facing, close)
+            else:
+                if walker:
+                    raise ValueError("Walker control requires a fitted anchor and a supported action")
+                pose_paths = pc_mod.render_action_pose_sequence(
+                    action, Path(td), frame_count=frames, width=width, height=height,
+                    facing=facing, style="openpose", custom_pose_keyframes=custom_pose_keyframes,
+                    return_to_start=close)
+                if anchor_rgba is not None:
+                    sprite_keys.fit_custom_sequence(pose_paths, anchor_rgba, close)
             uploaded_ctrl = [
                 upload_image(base_url, fp, f"wan_pose_{uuid.uuid4().hex[:6]}_{fp.name}")
                 for fp in pose_paths
@@ -3460,6 +3486,19 @@ def pixelize_full_bleed_image(
     return {"grid_w": gw, "grid_h": gh, "colors": n_colors}
 
 
+def neutralize_shadow_matte(image):
+    """Retain soft density while removing white paper from a dark contact shadow."""
+    arr = np.array(image.convert("RGBA"))
+    core_alpha = min(128, int(arr[:, :, 3].max()) * .75)
+    opaque = (arr[:, :, 3] > core_alpha) & (arr[:, :, :3].max(axis=2) < 160)
+    if opaque.any():
+        ink = np.median(arr[:, :, :3][opaque], axis=0)
+        density = (255.0 - arr[:, :, :3].mean(axis=2)) / (255.0 - ink.mean())
+        arr[:, :, 3] = np.rint(arr[:, :, 3] * np.minimum(1, density))
+        arr[:, :, :3] = ink
+    return Image.fromarray(arr)
+
+
 def _run_cutout_entry(
     cutout: str,
     rp: Path,
@@ -3473,6 +3512,7 @@ def _run_cutout_entry(
     outline_ops: dict | None = None,
     palette_lock_ops: dict | None = None,
     anchor: str = "center",
+    brief: str = "",
 ) -> dict:
     has_outline = isinstance(outline_ops, dict) and int(outline_ops.get("outline_px") or 0) > 0
     has_plock = (
@@ -3482,7 +3522,15 @@ def _run_cutout_entry(
     )
     effective_pc = max(4, int(pc) - (1 if has_outline else 0)) if int(pa or 0) > 0 else int(pc)
 
+    shadow_only = (re.match(r"^(?:lt_contact|contact_shadow|shadow_contact|contact_soft|shadow_disc)(?:_|$)", cp.stem, re.I)
+                   or re.search(r"(?i)\b(?:contact shadow only|shadow sprite|shadow decal|isolated (?:soft )?contact shadow|drop shadow only)\b", brief)
+                   or re.match(r"(?i)^\s*(?:(?:soft|dark|blurred|oval|translucent|low|subtle)\s+)*(?:contact|drop) shadow\b",brief))
+
     def _apply_post_ops() -> None:
+        if cp.is_file() and shadow_only:
+            with Image.open(cp) as src:
+                shadow = neutralize_shadow_matte(src)
+            shadow.save(cp)
         if int(pa or 0) > 0 and (has_plock or has_outline) and cp.is_file():
             with Image.open(cp) as _cim:
                 native_im = _cim.convert("RGBA")
@@ -3523,6 +3571,25 @@ def _run_cutout_entry(
     if cutout == "birefnet":
         import inspect  # noqa: PLC0415
 
+        if shadow_only and Path(rp).is_file():
+            # Shadow opacity is a continuous density, not a semantic foreground mask.
+            from PIL import ImageOps
+            from scipy.ndimage import gaussian_filter
+            with Image.open(rp) as src:
+                lum = np.asarray(src.convert("L"), dtype=float)
+            edge = np.r_[lum[0], lum[-1], lum[:,0], lum[:,-1]]
+            paper = np.median(edge)
+            noise = max(2., np.percentile(np.abs(edge-paper),95))
+            if paper > 45 and noise < 32:
+                density = np.clip((paper-noise-lum)/(paper-noise),0,1)
+                if (density>.015).sum() >= 8 and (density>.015).mean()<.88:
+                    # Blur hard black discs more than faint penumbrae.
+                    sigma = min(lum.shape)*(.045 if (density>.85).mean()>.025 else .014)
+                    alpha = gaussian_filter(1-(1-density)**1.55,sigma,mode="constant")*126
+                    shadow = Image.new("RGBA", (lum.shape[1], lum.shape[0]), (8,13,24,0))
+                    shadow.putalpha(Image.fromarray(np.where(alpha < 2, 0, alpha).astype(np.uint8)))
+                    ImageOps.pad(shadow, (es,es), method=Image.Resampling.LANCZOS, color=(8,13,24,0)).save(cp)
+                    return {"shadow_fallback": True, "shadow_method": "luminance_soft_alpha"}
         info: dict = {}
         try:
             sig_params = inspect.signature(run_birefnet_cutout).parameters
@@ -3629,6 +3696,25 @@ def _bbox_aspect_from_cutout(png_path: Path) -> float | None:
         return round(bw / max(1, bh), 3)
     except Exception:
         return None
+
+
+def constrain_colour_edit(item):
+    """Fail closed on unregistered edits. The unconstrained proposal is never the delivery."""
+    from studio_runtime.style_guide import limit_colour_revision
+    colours = re.findall(r"#[0-9A-Fa-f]{6}\b", item["brief"])
+    path = item["cutout_path"]
+    with Image.open(item["hero_ref"]) as original, Image.open(path) as proposed:
+        source = original.convert("RGBA")
+        limited = limit_colour_revision(source, proposed, colours[-1] if colours else None)
+    rec = item["rec"]
+    rec["colour_revision_fallback"] = limited is None
+    if limited is None:
+        rec["colour_revision"] = "unchanged source"
+        rec.setdefault("qa_warnings", []).append("colour_revision_fallback")
+        limited = source
+    else:
+        rec["colour_revision"] = "source pigments"
+    limited.save(path)
 
 
 def _prepare_batch_image_item(
@@ -3813,6 +3899,7 @@ def _prepare_batch_image_item(
         "negative_prompt": negative_prompt,
         "refs_raw": refs_raw,
         "hero_ref": hero_ref,
+        "brief": str(merged.get("brief") or merged.get("prompt") or ""),
         "pose_role": pose_role,
         "pose_guide": pose_guide_path,
         "controlnet_patch": active_controlnet_patch,
@@ -4121,7 +4208,7 @@ def _batch_run_image_group(
                 sess_local,
                 outline_ops=item.get("outline_ops"),
                 palette_lock_ops=item.get("palette_lock_ops"),
-                anchor=item.get("anchor", "center"),
+                anchor=item.get("anchor", "center"), brief=item.get("brief", ""),
             )
             return info, round(time.perf_counter() - tc0, 2), prov_local
 
@@ -4403,7 +4490,7 @@ def _batch_run_image_group(
                         it["cutout"], it["raw_path"], it["cutout_path"],
                         it["export_size"], it["pad_margin"], it["pixel_art"], it["pixel_colors"],
                         base_url, sess, outline_ops=it.get("outline_ops"), palette_lock_ops=it.get("palette_lock_ops"),
-                        anchor=it.get("anchor", "center"),
+                        anchor=it.get("anchor", "center"), brief=it.get("brief", ""),
                     )
                     cut_s = round(time.perf_counter() - tc0, 2)
                     rec = it["rec"]
@@ -4506,7 +4593,7 @@ def _batch_run_image_group(
                         sess_cg,
                         outline_ops=it.get("outline_ops"),
                         palette_lock_ops=it.get("palette_lock_ops"),
-                        anchor=it.get("anchor", "center"),
+                        anchor=it.get("anchor", "center"), brief=it.get("brief", ""),
                     )
                     cg_cut_s = time.perf_counter() - tc0
                     after_info = _compute_style_clone_metrics(it["cutout_path"], it["refs_raw"][0])
@@ -4612,7 +4699,7 @@ def _batch_run_image_group(
                             it["cutout"], tmp_raw, tmp_cut,
                             it["export_size"], it["pad_margin"], it["pixel_art"], it["pixel_colors"],
                             base_url, sess_rr, outline_ops=it.get("outline_ops"), palette_lock_ops=it.get("palette_lock_ops"),
-                            anchor=it.get("anchor", "center"),
+                            anchor=it.get("anchor", "center"), brief=it.get("brief", ""),
                         )
                         rr_cut_s = time.perf_counter() - tc0
                         rec = it["rec"]
@@ -4694,7 +4781,7 @@ def _batch_run_image_group(
                             it["cutout"], tmp_raw, tmp_cut,
                             it["export_size"], it["pad_margin"], it["pixel_art"], it["pixel_colors"],
                             base_url, sess_er, outline_ops=it.get("outline_ops"), palette_lock_ops=it.get("palette_lock_ops"),
-                            anchor=it.get("anchor", "center"),
+                            anchor=it.get("anchor", "center"), brief=it.get("brief", ""),
                         )
                         rr_cut_s = time.perf_counter() - tc0
                         rec = it["rec"]
@@ -4862,7 +4949,7 @@ def _batch_run_image_group(
                             it["cutout"], tmp_raw, tmp_cut,
                             it["export_size"], it["pad_margin"], it["pixel_art"], it["pixel_colors"],
                             base_url, sess_fr, outline_ops=it.get("outline_ops"), palette_lock_ops=it.get("palette_lock_ops"),
-                            anchor=it.get("anchor", "center"),
+                            anchor=it.get("anchor", "center"), brief=it.get("brief", ""),
                         )
                         rr_cut_s = time.perf_counter() - tc0
                         rec = it["rec"]
@@ -4939,6 +5026,12 @@ def _batch_run_image_group(
         if async_pool is not None:
             async_pool.shutdown(wait=True)
         shutil.rmtree(cond_host_dir, ignore_errors=True)
+
+    from studio_runtime.style_guide import colour_only_request
+    for it in prepared:
+        path = it.get("cutout_path")
+        if colour_only_request(it.get("brief", "")) and it.get("hero_ref") and path and path.is_file():
+            constrain_colour_edit(it)
 
     return {
         "items": results,
@@ -5047,6 +5140,7 @@ def _batch_run_animations(
 
     jobs: list[dict] = []
     results: list[dict] = []
+    key_provider = None
     default_neg = "camera pan, camera zoom, camera rotation, camera shake, morphing anatomy, melting armor, background texture change, flicker, motion blur, distortion, extra limbs, cropped frame"
 
     try:
@@ -5074,6 +5168,14 @@ def _batch_run_animations(
             raise FileNotFoundError(f"Animation start sprite missing: {start_path}")
         if end_path is not None and not end_path.is_file():
             raise FileNotFoundError(f"Animation end sprite missing: {end_path}")
+
+        if merged.get("animMode") == "keyframe_sprites" or merged.get("repair"):
+            from studio_runtime import sprite_keys, animation_repair
+            runner = animation_repair if merged.get("repair") else sprite_keys
+            record, key_provider = runner.generate(sys.modules[__name__], base_url, merged, start_path, out_dir)
+            results.append(record)
+            release_persistent_birefnet_session()
+            continue
 
         keyframe_chain: list[dict] = []
         for kf_entry in (merged.get("keyframeChain") or []):
@@ -5165,6 +5267,8 @@ def _batch_run_animations(
                 and keyframe_chain and (merged.get("chainReturnToStart") or keyframe_chain[-1]["path"] == start_path)
             ),
             "pack_action": str(merged.get("action") or ""),
+            "contact_frame": merged.get("contactFrame"),
+            "planted_feet": bool(merged.get("plantedFeet", False)),
             "anchor_walk_loop": bool(merged.get("anchorWalkLoop", False)),
             "frame_durations": frame_durations,
             "clean_stray_islands": ps_mod.normalize_island_cleanup_mode(
@@ -5172,6 +5276,7 @@ def _batch_run_animations(
                 if merged.get("cleanStrayIslands") is not None
                 else merged.get("clean_stray_islands", "auto")
             ) if ps_mod is not None else "auto",
+            "guide_return": bool(merged.get("guideReturn") or merged.get("recoverFacing")),
             "body_type": merged.get("bodyType") or merged.get("body_type") or "auto",
             "motion_control": str(merged.get("motionControl") or merged.get("motion_control") or "auto").strip().lower(),
             "custom_pose_keyframes": (
@@ -5207,7 +5312,9 @@ def _batch_run_animations(
         })
 
     if not jobs:
-        return {"items": results, "phase_encode_s": 0.0, "phase_high_s": 0.0, "phase_low_s": 0.0, "pack_s": 0.0, "wall_s": round(time.perf_counter() - t_wall0, 2)}
+        return {"items": results, "provider": key_provider, "phase_encode_s": 0.0, "phase_high_s": 0.0,
+                "phase_low_s": 0.0, "pack_s": sum(r["pack_s"] for r in results),
+                "wall_s": round(time.perf_counter() - t_wall0, 2)}
 
     wan_runs: list[dict] = []
     for job in jobs:
@@ -5247,11 +5354,18 @@ def _batch_run_animations(
         act = run.get("motion_action") or ("custom_pose" if has_custom_pose else None)
         if has_custom_pose:
             run["motion_action"] = act
-        if mc == "auto" and not has_custom_pose and _is_non_humanoid_creature(run["prompt"], run["negative"], run.get("body_type", "auto")):
+        run["body_type"] = _control_body(run["body_type"], run["prompt"])
+        walker = run["body_type"] in ("quadruped", "multi_legged")
+        if mc == "auto" and not walker and not has_custom_pose and _is_non_humanoid_creature(run["prompt"], run["negative"], run.get("body_type", "auto")):
             act = None
             run["motion_action"] = None
+        same_anchor = run.get("end_path") in (None, run["start_path"])
+        if mc in ("fun_control", "vace") and (not same_anchor or not act or mc != avail_ctrl_backend):
+            raise ValueError("Explicit control needs a supported action, installed model and no distinct end image.")
+        if walker and mc == "auto" and act and same_anchor and not avail_ctrl_backend:
+            raise RuntimeError("Walker guidance needs Fun Control. Select motion_control=none to request unguided video.")
         use_ctrl = (
-            run["anim_mode"] == "i2v"
+            (run["anim_mode"] == "i2v" or (same_anchor and run["anim_mode"] == "flf2v"))
             and act is not None
             and mc not in ("none", "off", "disabled")
             and avail_ctrl_backend is not None
@@ -5397,6 +5511,10 @@ def _batch_run_animations(
 
         for idx, run in controlled_runs:
             prefix = f"{run['name']}_wan_ctrl_{run['motion_action']}_s{run['seed']}"
+            from studio_runtime import sprite_keys
+            with Image.open(run["start_path"]) as src:
+                guide_anchor = sprite_keys.fit(src, (run["width"],run["height"]), run["anchor"],
+                    run["pose_fit"].get(run["start_path"], 1.0), bool(run["pixel_art"]))
             out_files, gen_s, used_backend = run_wan_motion_controlled_clip(
                 base_url,
                 run["start_uploaded"],
@@ -5413,10 +5531,11 @@ def _batch_run_animations(
                 run["no_lightning"],
                 prefix,
                 facing=str(run.get("facing") or "e"),
+                anchor_rgba=guide_anchor, end_uploaded=run["end_uploaded"],
                 body_type=run.get("body_type", "auto"),
                 motion_control=str(run.get("motion_control") or "auto"),
                 custom_pose_keyframes=run.get("custom_pose_keyframes"),
-                return_to_start=bool(run.get("return_to_start", True)),
+                return_to_start=bool(run.get("return_to_start") or run.get("loop") or run.get("guide_return")),
                 easycache=run["easycache"],
                 clip_device=run["clip_device"],
                 wan_quant=run["wan_quant"],
@@ -5634,6 +5753,7 @@ def _batch_run_animations(
                                 close_cyclic_loop=job["close_cyclic_loop"],
                                 closed_walk_chain=job["closed_walk_chain"],
                                 action=job["pack_action"], body_type=job["body_type"],
+                                contact_frame=job.get("contact_frame"), planted_feet=job.get("planted_feet", False),
                                 frame_durations=job["frame_durations"],
                                 clean_stray_islands=job.get("clean_stray_islands", "auto"),
                             )
@@ -5718,6 +5838,7 @@ def _batch_run_animations(
                             "sage_attention": job["sage_attention"],
                             "compile_backend": job["compile_backend"],
                             "seed": job["seed"],
+                            "motion_backend": job.get("motion_backend"),
                             "frames_generated": job["frames_generated"],
                             "target_frames": job["target_frames"],
                             "loop": job["loop"],
@@ -5961,6 +6082,7 @@ document.getElementById('copyBtn').addEventListener('click', async () => {{
     return gallery_path
 
 
+@model_ledger.collecting()
 def cmd_batch(args: argparse.Namespace) -> int:
     manifest_path: Path = args.manifest.resolve()
     if not manifest_path.is_file():
@@ -6029,6 +6151,7 @@ def cmd_batch(args: argparse.Namespace) -> int:
     summary = {
         "manifest": str(manifest_path),
         "birefnet_provider": provider,
+        "model_ledger": model_ledger.report(STUDIO_ROOT / "models", provider if provider != "none" else None),
         "two_phase_cond": bool(args.two_phase_cond and can_batch_cond),
         "batch_size": max(1, int(args.batch_size)),
         "auto_reroll": max(0, int(args.auto_reroll)),
@@ -6056,6 +6179,15 @@ def cmd_batch(args: argparse.Namespace) -> int:
         "fusions": fusions_res,
         "animations": anims_info["items"],
     }
+    parent_receipt = manifest_path.parent / "source" / "parent_ledger.json"
+    if any(a.get("repair") for a in animations) and parent_receipt.is_file():
+        inherited = json.loads(parent_receipt.read_text(encoding="utf8"))
+        ledger = summary["model_ledger"]
+        ledger["parent_job"] = next(a["repair"]["parent"] for a in animations if a.get("repair"))
+        ledger["parent_models"] = inherited.get("models", [])
+        for model in ledger["parent_models"]:
+            if not any((m["file"], m["sha256"]) == (model["file"], model["sha256"]) for m in ledger["models"]):
+                ledger["models"].append(model)
     write_review_gallery_html(summary, summary_path)
     summary_path.write_text(json.dumps(summary, indent=2), encoding="utf-8")
     # Release idle ComfyUI VRAM/RAM and host BiRefNet session cleanly when batch finishes

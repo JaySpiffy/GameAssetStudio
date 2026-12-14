@@ -29,7 +29,7 @@ def test_docker_compose_antifreeze_limits() -> None:
     assert 'cpus: "4"' in compose
     ui = compose.split("  studio-ui:", 1)[1].split("  studio-audio:", 1)[0]
     assert "mem_limit: 12g" in ui and "memswap_limit: 12g" in ui
-    assert "mem_limit: 4g" in lite
+    assert "mem_limit: 10g" in lite
 
 
 def test_studio_cli_async_cutout_default_and_flf2v_floor(tmp_path: Path) -> None:

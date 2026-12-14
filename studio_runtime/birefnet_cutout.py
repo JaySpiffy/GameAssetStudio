@@ -306,6 +306,16 @@ def _device_policy() -> str:
     return "cpu" if os.environ.get("STUDIO_CPU_ONLY") == "1" else policy
 
 
+def cpu_cutout_expected():
+    if _device_policy() == "cpu":
+        return True
+    try:
+        import onnxruntime as ort
+    except ImportError:
+        return False  # The cutout may be delegated to another process.
+    return "CUDAExecutionProvider" not in ort.get_available_providers()
+
+
 def _cpu_thread_count() -> int:
     raw = os.environ.get("STUDIO_CUTOUT_CPU_THREADS", "0").strip()
     try:
@@ -324,7 +334,13 @@ def _check_cpu_headroom(cgroup: Path = Path("/sys/fs/cgroup")) -> None:
         current = int((cgroup / "memory.current").read_text())
         # Clean file cache, including the model file, can be reclaimed.
         stats = dict(line.split() for line in (cgroup / "memory.stat").read_text().splitlines())
-        reclaimable = int(stats.get("inactive_file", 0))
+        # Hashing a model twice promotes its clean pages to active_file.
+        # Both file lists can be reclaimed. Don't budget for mapped, dirty,
+        # shared or currently flushing pages, even if the lists overlap.
+        listed = int(stats.get("inactive_file", 0)) + int(stats.get("active_file", 0))
+        disk = int(stats.get("file", listed)) - int(stats.get("shmem", 0))
+        reserved = sum(int(stats.get(key, 0)) for key in ("file_mapped", "file_dirty", "file_writeback"))
+        reclaimable = max(0, min(listed, disk) - reserved)
     except (OSError, ValueError):
         return  # Native launch or no finite cgroup v2 limit.
     if limit - max(0, current - reclaimable) < 8 * 1024**3:

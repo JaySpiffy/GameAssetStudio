@@ -14,6 +14,35 @@ except ImportError:
     import audio_post  # type: ignore[no-redef]
 
 
+def energy_lulls(samples, sr):
+    """Measure sustained relative drops, including gaps above the silence floor."""
+    block = max(1, round(.1*sr))
+    n = len(samples)//block
+    if n < 16:
+        return []
+    chunks = samples[:n*block].reshape(n,-1).astype(np.float32)
+    db = 10*np.log10(np.maximum(1e-12, np.mean(chunks**2, axis=1)))
+    active = db[db > max(-55, float(np.percentile(db,95))-18)]
+    if not len(active):
+        return []
+    median = float(np.median(active))
+    bounds = np.flatnonzero(np.diff(np.r_[False, db < median-18, False])).reshape(-1,2)
+    gaps = [dict(start_s=round(float(i*block/sr),3), end_s=round(float(j*block/sr),3),
+                 drop_db=round(median-float(np.median(db[i:j])),2))
+            for i,j in bounds if (j-i)*block >= 1.5*sr]
+    # Also check a window aligned to the loop seam. Quiet tails can contain
+    # short transients that break every run of 100 ms blocks.
+    quarter = max(1, round(.25*sr))
+    if len(samples) >= 12*quarter and not any(g["end_s"] >= len(samples)/sr-.15 for g in gaps):
+        ends = samples[-6*quarter:].reshape(6, -1).astype(np.float32)
+        levels = 10*np.log10(np.maximum(1e-12, np.mean(ends**2, axis=1)))
+        drop = median - float(np.median(levels))
+        if drop > 18 and max(levels) < median-15:
+            gaps.append(dict(start_s=round((len(samples)-6*quarter)/sr,3),
+                             end_s=round(len(samples)/sr,3), drop_db=round(drop,2)))
+    return gaps
+
+
 def analyze_audio_file(
     wav_path: str | Path,
     *,
@@ -54,6 +83,7 @@ def analyze_audio_file(
                 "peak_linear": 0.0,
                 "peak_dbtp": -100.0,
                 "leading_silence_ms": 0.0,
+                "trailing_silence_ms": 0.0,
                 "loop_seam_delta": 0.0,
             },
             "issues": ["Audio file has zero frames"],
@@ -74,6 +104,9 @@ def analyze_audio_file(
     else:
         leading_silence_ms = round((int(idx[0]) / max(1, sr)) * 1000.0, 2)
 
+    silent_samples = n - 1 - int(idx[-1]) if idx.size else n
+    tail_ms = round(1000.0 * silent_samples / max(1, sr), 2)
+    has_dead_tail = loop and tail_ms >= 250.0
     loop_seam_delta = 0.0
     if loop and n >= 16:
         sample_jump = float(np.max(np.abs(arr[-1] - arr[0])))
@@ -85,7 +118,8 @@ def analyze_audio_file(
     no_clipping = peak_dbtp <= -0.92
     snappy_onset = True if (cat != "sfx" or loop) else (leading_silence_ms <= 15.0)
     loudness_ok = bool(non_silent and abs(lufs_est - expected_lufs) <= 4.5)
-    loop_seamless = True if not loop else (loop_seam_delta <= 0.025)
+    lulls = energy_lulls(arr, sr) if loop and cat in ("music", "ambient") else []
+    loop_seamless = not loop or (loop_seam_delta <= 0.025 and not has_dead_tail and not lulls)
 
     issues: list[str] = []
     score = 100
@@ -101,7 +135,14 @@ def analyze_audio_file(
     if not loudness_ok and non_silent:
         issues.append(f"Loudness {lufs_est} LUFS outside target {expected_lufs} +/- 4.5 LUFS")
         score -= 15
-    if not loop_seamless:
+    for gap in lulls:
+        issues.append(f"Sustained energy lull {gap['start_s']}–{gap['end_s']} s ({gap['drop_db']} dB below active RMS)")
+    if lulls and not has_dead_tail:
+        score -= 25
+    if has_dead_tail:
+        issues.append(f"Trailing silence ({tail_ms} ms below -45 dBFS) breaks the loop")
+        score -= 25
+    if loop and loop_seam_delta > 0.025:
         issues.append(f"Loop boundary discontinuity ({loop_seam_delta:.4f} > 0.025)")
         score -= 25
 
@@ -134,8 +175,54 @@ def analyze_audio_file(
             "peak_linear": round(peak_lin, 5),
             "peak_dbtp": peak_dbtp,
             "leading_silence_ms": leading_silence_ms,
+            "trailing_silence_ms": tail_ms,
+            "energy_lulls": lulls,
             "loop_seam_delta": loop_seam_delta,
             "target_lufs": expected_lufs,
         },
         "issues": issues,
     }
+
+
+def duplicate_warnings(files, previous_files=()):
+    """Compare aligned onsets even when tails, levels or file lengths differ."""
+    signals, warnings = [], []
+    from itertools import chain
+    for current, (label, path) in chain(((True, f) for f in files), ((False, f) for f in previous_files)):
+        if not path.is_file():
+            continue
+        audio, sr = audio_post.read_wav(path)
+        mono = audio_post.ensure_2d_audio(audio).mean(axis=1)
+        start = np.flatnonzero(abs(mono) > .001)
+        if not start.size:
+            continue
+        mono = mono[start[0]:start[0] + sr * 2]
+        for other, rate, previous in signals:
+            n = min(len(mono), len(previous))
+            if rate != sr or n < .06 * sr or n < .7 * max(len(mono), len(previous)):
+                continue
+            a, b = mono[:n], previous[:n]
+            similarity = float(np.sum(a * b)) / max(1e-12, float(np.sqrt(np.sum(a*a) * np.sum(b*b))))
+            if similarity > .995:
+                warnings.append(f"Near-duplicate effects: {other} and {label} ({similarity:.4f})")
+        if current:
+            signals.append((label, sr, mono))
+    return warnings
+
+
+def effect_warnings(root, kit, takes):
+    from studio_runtime import audio_kit
+
+    def paths(owner, rows):
+        for t in rows:
+            if t.get("wav_rel"):
+                path = audio_kit.safe_audio_asset_path(root, owner["id"], t["wav_rel"])
+                yield f"{owner['id']}/{t['cue_id']}", path
+
+    def previous():
+        if kit.get("project_id"):
+            for other in audio_kit.list_audio_kits(root, kit["project_id"]):
+                if other["id"] != kit["id"] and other.get("category") == "sfx" and other.get("status") == "ready":
+                    yield from paths(other, other.get("takes") or [])
+
+    return duplicate_warnings(paths(kit, takes), previous())

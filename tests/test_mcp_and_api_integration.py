@@ -607,7 +607,7 @@ def test_mcp_identity_recommendation_and_combined_character_pack() -> None:
         assert created_pack_zip.is_file()
         assert exp["sprites_exported"] == 1
         assert exp["animations_exported"] == 2
-        assert set(exp["clip_names"]) == {"idle", "attack"}
+        assert set(exp["clip_names"]) == {"test_hero_idle", "test_hero_attack"}
 
         with zipfile.ZipFile(created_pack_zip, "r") as zf:
             names = set(zf.namelist())
@@ -615,8 +615,8 @@ def test_mcp_identity_recommendation_and_combined_character_pack() -> None:
         assert "character_identity.json" in names
         assert "sprites/test_hero.png" in names
         assert "sprites/test_reject.png" not in names
-        assert '"name": &"idle",' in tres_text
-        assert '"name": &"attack",' in tres_text
+        assert '"name": &"test_hero_idle",' in tres_text
+        assert '"name": &"test_hero_attack",' in tres_text
 
     try:
         asyncio.run(_run_with_mcp(scenario))

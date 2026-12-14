@@ -11,8 +11,9 @@ from typing import Any
 import zipfile
 
 try:
-    from studio_runtime import audio_kit, export_formats
+    from studio_runtime import audio_kit, audio_qa, export_formats
 except ImportError:
+    import audio_qa
     import audio_kit  # type: ignore[no-redef]
     import export_formats  # type: ignore[no-redef]
 
@@ -106,6 +107,9 @@ def export_audio_kit_pack(
     if not selected:
         raise ValueError("Audio kit has no generated takes yet")
 
+    warnings = []
+    if kit.get("category") == "sfx":
+        warnings = audio_qa.effect_warnings(audio_kits_root, kit, selected)
     has_nc = str(kit.get("license_tier") or "") == "non_commercial_research" or any(
         str(t.get("license_tier") or "") == "non_commercial_research" for t in selected
     )
@@ -201,7 +205,10 @@ def export_audio_kit_pack(
     if not exported_cues:
         raise ValueError("No valid audio files found on disk for selected takes")
 
+    from studio_runtime import model_ledger
+    exported_ids = {c["take_id"] for c in exported_cues}
     manifest = {
+        "model_ledger": model_ledger.audio_receipt(kit, [t for t in selected if t.get("take_id") in exported_ids]),
         "schema_version": 1,
         "pack_id": pack_id,
         "kit_id": kit["id"],
@@ -214,6 +221,7 @@ def export_audio_kit_pack(
         "target_engine": engine_target,
         "godot_res_root": res_root if engine_target == "godot4" else None,
         "cues": exported_cues,
+        "warnings": warnings,
     }
     (pack_dir / "audio_manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
 
@@ -258,6 +266,7 @@ def export_audio_kit_pack(
         "godot_res_root": res_root if engine_target == "godot4" else None,
         "manifest_path": f"output/packs/{pack_id}/audio_manifest.json",
         "manifest": manifest,
+        "warnings": warnings,
         "files_count": len(all_files),
         "exported_count": len(exported_cues),
         "engine_files": engine_files,

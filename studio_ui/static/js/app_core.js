@@ -375,9 +375,7 @@ function updateProjectSwitcherAndBanner() {
     document.getElementById("bannerProjDesc").textContent = proj.description || `Profile: ${proj.default_profile || "default"} · ${proj.job_count || 0} linked jobs`;
     document.getElementById("bannerProjSwatches").innerHTML = (proj.palette || []).slice(0, 8)
       .map(c => `<span class="swatch" style="background:${esc(c)}" title="${esc(c)}"></span>`).join("");
-    if (proj.default_profile && state.profiles.some(p => p.file === proj.default_profile)) {
-      profSel.value = proj.default_profile;
-    }
+    restoreProfile(profSel, proj);
     if (!state.inspectProjectId || !state.projects.some(p => p.id === state.inspectProjectId)) {
       state.inspectProjectId = proj.id;
     }
@@ -599,7 +597,8 @@ function computeJobProgressAndEta(job, comfy) {
   const etaLabel = pct >= 96 && etaSec <= 2.5 ? "Finalizing..." : `~${formatDurationShort(etaSec)} left`;
 
   const stageStepLabels = {
-    starting: "Initializing GPU worker...",
+    starting: "Starting Studio worker...",
+    worker: "Studio worker running · ComfyUI idle",
     queued: "Queued for GPU...",
     encode: "Encoding prompt & references...",
     sample: "Running GPU diffusion...",
@@ -800,9 +799,23 @@ function renderProfilesList(profiles, preferFile = null) {
     else if (id === "profileSel" && state.profiles.some(p => p.file === "hd2d_monster_sprite.json")) el.value = "hd2d_monster_sprite.json";
   });
   const activeProj = getActiveProject();
-  if (activeProj && activeProj.default_profile && state.profiles.some(p => p.file === activeProj.default_profile)) {
-    document.getElementById("profileSel").value = activeProj.default_profile;
+  restoreProfile(document.getElementById("profileSel"), activeProj, preferFile);
+}
+
+function restoreProfile(el, project, preferFile = null) {
+  if (!el || !state.profiles.length) return;
+  const key = project?.id || "";
+  const storageKey = "studio.profile." + key;
+  if (key !== el.dataset.project && !preferFile) {
+    let saved;
+    try { saved = sessionStorage.getItem(storageKey); } catch {}
+    const choice = [saved, project?.default_profile].find(v => v && state.profiles.some(p => p.file === v));
+    if (choice) el.value = choice;
   }
+  el.dataset.project = key;
+  el.onchange = () => {
+    try { sessionStorage.setItem(storageKey, el.value); } catch {}
+  };
 }
 
 async function renderCharactersDropdowns() {
@@ -962,10 +975,18 @@ function updateSourceThumb(selectId, boxId, placeholder) {
   box.innerHTML = url ? `<img src="${esc(url)}" alt="preview">` : `<span class="field-hint">${esc(placeholder)}</span>`;
 }
 
-const _ANIM_END_KEYFRAME_PRESETS = new Set(["attack", "death", "hurt", "transition_one_way"]);
+function needsPoseWarning(p) {
+  return ["attack", "jump", "land", "hurt"].includes(p.preset) &&
+    !!p.endFile && p.sourceJobId === p.endJobId && p.sourceFile === p.endFile;
+}
+const _ANIM_END_KEYFRAME_PRESETS = new Set(["attack", "death", "hurt", "jump", "land", "transition_one_way"]);
 
 function updateAnimEndKeyframeRow() {
   const preset = document.getElementById("animPresetSel").value;
+  if (document.getElementById("animDrawingMode")?.value === "keyframe_sprites") {
+    document.getElementById("animEndKeyframeRow").style.display = "none";
+    return;
+  }
   const hint = document.getElementById("animTargetHint");
   if (hint) {
     hint.textContent = ({
@@ -1042,7 +1063,7 @@ function renderCreatePreviewStrip() {
         <div style="font-weight:600;font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(a.name)}</div>
         <div style="display:flex;gap:4px;flex-wrap:wrap">
           <span class="pill ${cls}">${esc(rev)}</span>
-          ${a.qa_score != null ? `<span class="pill">QA ${a.qa_score}</span>` : ""}
+          ${a.visual_review ? `<span class="pill">Technical ${esc(a.technical_grade)} · Visual ${esc(a.visual_review.status)}</span>` : ""}
         </div>
         <div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:auto">
           ${a.kind === "still" ? `<button type="button" class="btn btn-sm strip-dir-btn" data-key="${esc(ak)}" style="padding:2px 6px;font-size:10px">4/8-Dir</button>` : ""}
@@ -1095,9 +1116,9 @@ function renderAssets() {
         badges.push(`<span class="pill ${rc}" title="${esc(a.agent_recommendation.note || "Agent QA recommendation")}">Agent: ${esc(rec)}</span>`);
       }
 
-      if (a.qa_score != null) {
-        const qCls = a.qa_score >= 85 ? "teal" : (a.qa_score >= 65 ? "amber" : "red");
-        badges.push(`<span class="pill ${qCls}" title="${esc((a.qa_flags || []).join(", ") || "No flags")}">QA ${a.qa_score} (${esc(a.qa_grade || "?")})</span>`);
+      if (a.visual_review) {
+        const detail = (a.visual_review.findings || []).map(f => `Frame ${f.frame}: ${f.reason}`).join(" ");
+        badges.push(`<span class="pill amber" title="${esc(detail || "Artist review pending")}">Technical ${esc(a.technical_grade)} · Visual ${esc(a.visual_review.status)}</span>`);
       }
       if (a.edge_clipped) badges.push(`<span class="pill red">Clipped</span>`);
       if (a.kind === "animation") badges.push(`<span class="pill accent">Anim</span>`);
@@ -1244,7 +1265,10 @@ function renderCompareSlot(selectId, bodyId, chosenKey, onPick) {
       <span class="kv-k">Job</span><span>${esc(asset.job_id || "")}</span>
       <span class="kv-k">Human Review</span><span><strong>${esc(asset.review_state || "pending")}</strong>${asset.approval_source ? ` (${esc(asset.approval_source)})` : ""}</span>
       <span class="kv-k">Agent Advisory</span><span>${esc(rec)}</span>
-      <span class="kv-k">QA Score</span><span>${asset.qa_score != null ? `${asset.qa_score}/100 (Grade ${esc(asset.qa_grade)})` : "Not checked yet"}</span>
+      <span class="kv-k">Technical checks</span><span>${esc(asset.technical_grade || "Not checked")}</span>
+      <span class="kv-k">Visual review</span><span>${esc(asset.visual_review?.status || "Not checked")}
+      ${(asset.visual_review?.findings || []).map(f => `<br>Frame ${Number(f.frame)} · ${esc(f.reason)}`).join("")}
+      <br>${esc((asset.visual_review?.unverified || []).join(" · "))}</span>
       <span class="kv-k">QA Flags</span><span>${esc((asset.qa_flags || []).join(", ") || "None")}</span>
       ${qm.palette_similarity != null ? `<span class="kv-k">Palette Match</span><span>${qm.palette_similarity}</span>` : ""}
       ${qm.accent_retention != null ? `<span class="kv-k">Accent Retention</span><span>${qm.accent_retention}</span>` : ""}
@@ -1418,7 +1442,7 @@ function openLightboxByKey(key) {
   }
   document.getElementById("lbLinks").innerHTML = links.join("");
   const meta = [`Review: ${asset.review_state || "pending"}`];
-  if (asset.qa_score != null) meta.push(`QA ${asset.qa_score}/100 (${asset.qa_grade})`);
+  if (asset.visual_review) meta.push(`Technical ${asset.technical_grade} · Visual ${asset.visual_review.status}`);
   if (asset.qa_advisory) meta.push(asset.qa_advisory);
   if (asset.agent_recommendation && asset.agent_recommendation.state) {
     meta.push(`Agent recommendation: ${asset.agent_recommendation.state}${asset.agent_recommendation.note ? " — " + asset.agent_recommendation.note : ""}`);
@@ -1732,15 +1756,167 @@ function updateAnimSheetSize() {
   const cols = count <= 16 ? 4 : count <= 36 ? 6 : 8;
   const width = cols * cell;
   const height = Math.ceil(count / cols) * cell;
-  const oversized = Math.max(width, height) > 4096;
+  const oversized = Math.max(width, height) > 2048;
   hint.textContent = `Estimated sheet · ${width} × ${height} px` +
-    (oversized ? ". Exceeds 4096 px. Choose a smaller cell or fewer frames." : "");
+    (oversized ? ". Above 2048 px. Check your target texture limit or choose smaller cells." : "");
   hint.style.color = oversized ? "var(--warn, #f5bf68)" : "";
 }
 for (const id of ["animFramesSel", "animCellSizeSel"]) {
   document.getElementById(id)?.addEventListener("change", updateAnimSheetSize);
 }
 updateAnimSheetSize();
+
+const ANIMATION_QUALITY_PRESETS = [
+  { label: "Fast Preview", tier: "fast480", cell: 256, frames: 8, grid: 0,
+    hint: "Quick motion test" },
+  { label: "High Detail 2D", tier: "high20", cell: 512, frames: 12, grid: 0,
+    hint: "Hand-painted and HD-2D sprites. Uses more time and VRAM" },
+  { label: "Retro Pixel (64px)", tier: "fast480", cell: 256, frames: 8, grid: 64,
+    hint: "Chunky 64px retro pixel-art" },
+];
+
+function animationControls(prefix) {
+  const byId = id => document.getElementById(id);
+  return {
+    tier: byId(prefix + "QualitySel"),
+    frames: byId(prefix + "FramesSel"),
+    cell: byId(prefix === "db" ? "dbCellSize" : prefix + "CellSizeSel"),
+    grid: byId({anim:"animPixelGridSel", dir:"dirPixelCrispChk", db:"dbPixelCrisp"}[prefix]),
+    mode: byId({anim:"animVideoBackendSel", dir:"dirCharAnimModeSel", db:"dbAnimMode"}[prefix]),
+  };
+}
+
+function animationQualityFields(prefix) {
+  const {tier, frames, cell, grid} = animationControls(prefix);
+  return {
+    qualityTier: tier.value || undefined,
+    targetFrames: Number(frames.value),
+    cellSize: Number(cell.value),
+    pixelArtGrid: prefix === "anim" ? Number(grid.value) : (grid.checked ? 64 : 0),
+  };
+}
+
+function directionalMotionFields(prefix) {
+  const {pixelArtGrid, ...fields} = animationQualityFields(prefix);
+  if (animationControls(prefix).mode.value !== "gpu_wan") delete fields.qualityTier;
+  return {...fields, pixelCrisp: pixelArtGrid !== 0};
+}
+
+function bindAnimationQuality(prefix) {
+  const group = document.getElementById(prefix + "QualityPresets");
+  if (!group) return;
+  const hint = document.getElementById(prefix + "QualityHint");
+  const controls = animationControls(prefix);
+  const {tier, frames, cell, grid, mode} = controls;
+  const isClip = prefix === "anim";
+  const buttons = ANIMATION_QUALITY_PRESETS.map(p => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "btn btn-sm";
+    button.textContent = p.label;
+    button.title = p.hint;
+    button.addEventListener("click", () => {
+      tier.value = p.tier;
+      frames.value = String(p.frames);
+      cell.value = String(p.cell);
+      if (isClip) grid.value = String(p.grid);
+      else grid.checked = p.grid !== 0;
+      if (isClip) updateAnimSheetSize();
+      refresh();
+    });
+    group.append(button);
+    return button;
+  });
+
+  function refresh() {
+    const drawing = isClip ? document.getElementById("animDrawingMode") : mode;
+    const keys = drawing.value === "keyframe_sprites";
+    const available = !keys && mode.value === (isClip ? "wan2.2" : "gpu_wan") && !mode.disabled;
+    const fields = animationQualityFields(prefix);
+    const selected = ANIMATION_QUALITY_PRESETS.findIndex(p =>
+      p.tier === fields.qualityTier && p.frames === fields.targetFrames &&
+      p.cell === fields.cellSize && p.grid === fields.pixelArtGrid);
+    buttons.forEach((button, i) => {
+      button.disabled = !available;
+      button.setAttribute("aria-pressed", String(available && i === selected));
+      button.classList.toggle("btn-teal", available && i === selected);
+    });
+    if (keys) {
+      hint.textContent = "Qwen Edit 2511 · 4 or 6 poses · one transparent anchor. Inspect each frame before approval.";
+      return;
+    }
+    if (!available) {
+      hint.textContent = "Choose local Wan 2.2 to use animation presets.";
+      return;
+    }
+    if (selected < 0) {
+      hint.textContent = "Choose High Detail 2D for painted sprites. Retro Pixel uses a chunky 64px grid.";
+      return;
+    }
+    const preset = ANIMATION_QUALITY_PRESETS[selected];
+    const quality = preset.tier === "high20" ? "640 px · 20 steps" : "480 px · 4 steps";
+    hint.textContent = [preset.hint, quality, preset.cell + " px cells", preset.frames + " frames",
+      preset.grid ? "64 px grid" : "Grid off"].join(" · ");
+  }
+  const drawing = isClip ? document.getElementById("animDrawingMode") : mode;
+  let savedCount, savedCell, savedGrid;
+  drawing.addEventListener("change", () => {
+    const keys = drawing.value === "keyframe_sprites";
+    if (keys) {
+      savedCount = frames.value;
+      savedCell = cell.value;
+      savedGrid = isClip ? grid.value : grid.checked;
+      cell.value = "512";
+      if (isClip) grid.value = "0";
+      else grid.checked = false;
+      frames.value = "4";
+    } else if (savedCount) {
+      frames.value = savedCount;
+      cell.value = savedCell;
+      if (isClip) grid.value = savedGrid;
+      else grid.checked = savedGrid;
+      savedCount = null;
+    }
+    for (const option of frames.options || []) option.disabled = keys && !["4","6"].includes(option.value);
+    tier.disabled = keys;
+    if (isClip) {
+      const actions = document.getElementById("animPresetSel");
+      for (const option of actions.options || []) {
+        option.hidden = keys ? ["death","transition_one_way","turn180","walk_around"].includes(option.value)
+                             : ["run","jump","land","tap","ram"].includes(option.value);
+        option.disabled = option.hidden;
+      }
+      if (actions.selectedOptions?.[0]?.hidden) actions.value = "idle";
+      if (keys) {
+        mode.value = "wan2.2";
+        document.getElementById("animEndSel").value = "";
+        document.getElementById("animUseMannequinChk").checked = false;
+      }
+      document.getElementById("animGuideRow").hidden = keys;
+      document.getElementById("animLoopModeSel").disabled = keys;
+      document.getElementById("animUseMannequinChk").disabled = keys;
+      mode.parentElement.hidden = keys;
+      updateAnimEndKeyframeRow();
+      updateAnimSheetSize();
+    } else if (prefix === "dir") {
+      const land = document.getElementById("dirLandRow");
+      land.hidden = !keys;
+      for (const box of document.querySelectorAll?.(".dir-action-cb") || []) {
+        box.disabled = keys ? box.value.endsWith("_to_idle") : box.value === "land";
+        if (box.disabled) box.checked = false;
+      }
+    }
+    refresh();
+  });
+  Object.values(controls).forEach(el => el.addEventListener("change", refresh));
+  // Switching providers can disable the local model without firing a change event.
+  if (isClip && typeof MutationObserver !== "undefined") {
+    new MutationObserver(refresh).observe(mode, {attributes: true, attributeFilter: ["disabled"]});
+  }
+  refresh();
+}
+
+for (const prefix of ["anim", "dir", "db"]) bindAnimationQuality(prefix);
 
 let _cachedVideoWorkflows = null;
 async function refreshVideoWorkflowsUi(probe = false) {
@@ -2009,20 +2185,24 @@ document.getElementById("startAnimBtn").onclick = async () => {
     characterId: document.getElementById("animCharSel").value,
     prompt: document.getElementById("animPrompt").value,
     fps: Number((document.getElementById("animFpsSel") || { value: 12 }).value),
-    targetFrames: Number((document.getElementById("animFramesSel") || { value: 16 }).value),
-    cellSize: Number((document.getElementById("animCellSizeSel") || { value: 256 }).value),
-    qualityTier: (document.getElementById("animQualitySel") || { value: "lightning4" }).value,
+    ...animationQualityFields("anim"),
     loopMode: (document.getElementById("animLoopModeSel") || { value: "auto" }).value,
     cleanStrayIslands: (document.getElementById("animCleanIslandsSel") || { value: "auto" }).value,
-    pixelArtGrid: Number((document.getElementById("animPixelGridSel") || { value: 0 }).value),
     pixelColors: Number((document.getElementById("animPixelColors") || { value: 48 }).value),
     jobName: jobNameEl ? jobNameEl.value.trim() : "",
     canonicalScale: canScaleEl ? canScaleEl.checked : undefined,
     seed: Number(document.getElementById("animSeed").value),
     projectId: proj ? proj.id : "",
   };
+  const keys = document.getElementById("animDrawingMode").value === "keyframe_sprites";
+  if (keys) {
+    payload.animationMode = "keyframe_sprites";
+    payload.keyAction = payload.preset;
+  } else {
+    payload.motionControl = document.getElementById("animGuideMode").value;
+  }
   const vbEl = document.getElementById("animVideoBackendSel");
-  if (vbEl && vbEl.value && vbEl.value !== "wan2.2") {
+  if (!keys && vbEl && vbEl.value && vbEl.value !== "wan2.2") {
     if (vbEl.value === "minimax_h3" && !document.getElementById("h3Consent")?.checked) {
       showToast("Review the MiniMax H3 licence and usage policy before generating.");
       document.getElementById("h3Consent")?.focus();
@@ -2055,10 +2235,10 @@ document.getElementById("startAnimBtn").onclick = async () => {
       payload.sourceFps = Number(srcFpsEl.value);
     }
   }
-  if (document.getElementById("animUseMannequinChk")?.checked && typeof window.getCustomPoseJoints === "function") {
+  if (!keys && document.getElementById("animUseMannequinChk")?.checked && typeof window.getCustomPoseJoints === "function") {
     payload.customPoseJoints = window.getCustomPoseJoints();
   }
-  if (_ANIM_END_KEYFRAME_PRESETS.has(payload.preset)) {
+  if (!keys && _ANIM_END_KEYFRAME_PRESETS.has(payload.preset)) {
     const endVal = document.getElementById("animEndSel").value;
     if (endVal && endVal.includes("||")) {
       const [endJobId, endFile] = endVal.split("||");
@@ -2066,7 +2246,20 @@ document.getElementById("startAnimBtn").onclick = async () => {
       payload.endFile = endFile;
     }
   }
-  const r = await fetch("/api/run/animate", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+  const confirmPose = () => window.confirm(
+    "The start and end poses are the same. This action may show little movement. Continue anyway?"
+  );
+  if (needsPoseWarning(payload)) {
+    if (!confirmPose()) return;
+    payload.allowIdenticalPoses = true;
+  }
+  const submit = () => fetch("/api/run/animate", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+  let r = await submit();
+  if (r.status === 409 && r.headers.get("X-Studio-Warning") === "identical-poses") {
+    if (!confirmPose()) return;
+    payload.allowIdenticalPoses = true;
+    r = await submit();
+  }
   if (!r.ok) { showToast(await r.text(), "err"); return; }
   const res = await r.json();
   state.selectedJobId = res.job_id;
@@ -2326,6 +2519,14 @@ document.getElementById("exportValidateBtn").onclick = async () => {
   }
   const d = await r.json();
   const engLabel = (d.detected_engines || []).join(", ") || "generic";
+  if (d.engine_valid && !d.release_ready && d.provenance) {
+    badge.className = "pill warn";
+    badge.textContent = "Engine OK / provenance " + d.provenance.status;
+    badge.title = [...d.provenance.errors, ...d.provenance.warnings].join("\n");
+    showToast(badge.title.split("\n")[0], "err");
+    return;
+  }
+  badge.title = "";
   if (d.valid) {
     badge.className = "pill teal";
     badge.textContent = `VALID · ${d.checks_passed} checks (${engLabel})`;

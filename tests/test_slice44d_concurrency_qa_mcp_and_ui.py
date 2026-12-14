@@ -274,7 +274,8 @@ def test_job_qa_pixel_art_vlm_grade_and_style_bible_lora_per_component(
     )
     entry = qa_out["assets"]["still:slime"]
     assert entry["qa_metrics"]["pixel_qa"] is not None
-    assert entry["qa_score"] < 55
+    assert entry["qa_score"] is None
+    assert entry["technical_checks"]["score"] < 55
     assert entry["qa_grade"] == "fail" and entry["technical_grade"] == "fail"
     assert "vlm_valid_anatomy" in entry["qa_flags"]
 

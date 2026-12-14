@@ -14,12 +14,20 @@ def test_all_legacy_tools_and_input_contracts_remain_available():
         assert after.get('required',[])==before.get('required',[])
         for key,value in before.get('properties',{}).items():
             now=dict(after['properties'][key])
+            if key == "cell_size" and original["name"] in {"generate_directional_character", "batch_directional_characters"}:
+                # Only the upper bound widened. All previously valid values remain valid.
+                assert value["maximum"] == 384 and now["maximum"] == 512
+                now["maximum"] = value["maximum"]
+            if original["name"] == "animate_sprite" and key == "motion_control":
+                assert "walkers" in now["description"]
+                now["description"] = value["description"]
             if original["name"] == "batch_animate_sprites" and key == "items":
-                # Only the optional per-item body override is new. Compare every
+                # Optional per-item controls are additive. Compare every
                 # previous field and the complete required list without mutation.
                 item = dict(now["items"])
                 fields = dict(item["properties"])
                 assert fields.pop("body_type") == after["properties"]["body_type"]
+                assert fields.pop("allow_identical_poses")["default"] is False
                 now["items"] = {**item, "properties": fields}
             # An edition may add enum choices (e.g. Pro's online_api backend) but never remove one.
             if 'enum' in value and 'enum' in now:

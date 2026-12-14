@@ -173,6 +173,8 @@ function renderWorldKitEditor() {
     document.getElementById("wkEditorTitle").textContent = "World Kit Preview & Autotile Painter";
     document.getElementById("wkEditorMeta").textContent = "Describe a biome/world above or click Generate World Kit to build seamless tiles and interactive autotiles.";
     document.getElementById("wkComponentsGrid").innerHTML = "";
+    document.getElementById("wkRepeatTile").replaceChildren();
+    document.getElementById("wkRepeatTile").onchange = null;
     document.getElementById("wkTileWrapPreview").style.backgroundImage = "";
     document.getElementById("wkBackdropPreviewWrap").style.display = "none";
     renderWorldPainter(null);
@@ -195,7 +197,17 @@ function renderWorldKitEditor() {
 
   const ver = encodeURIComponent(kit.updated_at || "0");
   const prim = comps.find(c => c.id === "tile_primary");
-  document.getElementById("wkTileWrapPreview").style.backgroundImage = prim && prim.preview_url ? `url("${prim.preview_url}?v=${ver}")` : "";
+  const repeatTile = document.getElementById("wkRepeatTile");
+  const selected = repeatTile.value;
+  const tiles = comps.filter(c => c.kind === "tile" && c.preview_url);
+  repeatTile.replaceChildren(...tiles.map(c => new Option(c.name || c.id, c.id)));
+  if (tiles.some(c => c.id === selected)) repeatTile.value = selected;
+  repeatTile.onchange = () => {
+    const tile = tiles.find(c => c.id === repeatTile.value) || prim;
+    document.getElementById("wkTileWrapPreview").style.backgroundImage =
+      tile?.preview_url ? 'url("' + tile.preview_url + '?v=' + ver + '")' : "";
+  };
+  repeatTile.onchange();
 
   const bd = comps.find(c => c.kind === "backdrop");
   const bdWrap = document.getElementById("wkBackdropPreviewWrap");
@@ -1625,6 +1637,10 @@ function renderDirCharEditor() {
     ? "QA runs automatically once generation completes."
     : `QA Grade ${qa.grade || "?"} (${qa.avg_score}/100) · ${qa.body_archetype || "humanoid"} · ${qa.directions_checked ?? "?"} dirs · ${qa.clips_checked ?? "?"} clips · Scale: ${qa.height_ratio_spread ?? "?"} · Color drift: ${qa.max_color_drift ?? "?"}${angTxt}${weakCnt}${flagTxt}`;
 
+  const concerns = Object.entries(qa.clip_metrics || {}).flatMap(([clip, metrics]) =>
+    (metrics.animation_qa?.visual_review?.findings || []).map(f => clip + " [" + f.frame + "] " + f.reason));
+  if (concerns.length) qaEl.textContent += " / Review frames (zero-based) / " + concerns.join(" / ");
+
   document.getElementById("dirPlayBtn").textContent = state.dirPlaying ? "Pause" : "Play";
   _drawDirPlayerFrame();
   ensureDirPlayerLoop();
@@ -1764,12 +1780,12 @@ document.getElementById("dirCharGenerateBtn").onclick = async () => {
     directionMode: document.getElementById("dirCharModeSel").value,
     actions: acts,
     animMode: document.getElementById("dirCharAnimModeSel").value,
+    bodyType: document.getElementById("dirBodyType").value,
     tier: document.getElementById("dirCharTierSel").value,
     heroFacing: document.getElementById("dirHeroFacingSel").value,
     autoMirror: document.getElementById("dirAutoMirrorChk").checked,
     reuseHeroForDir: document.getElementById("dirReuseHeroChk").checked,
-    pixelCrisp: document.getElementById("dirPixelCrispChk").checked,
-    cellSize: Number(document.getElementById("dirCellSizeSel").value || 256),
+    ...directionalMotionFields("dir"),
     seed: Number(document.getElementById("dirCharSeed").value || 21101),
     generateGpu: true,
   };
@@ -3465,8 +3481,7 @@ document.getElementById("dbSubmitBtn")?.addEventListener("click", async () => {
         heroFacing: document.getElementById("dirHeroFacingSel")?.value || "se",
         autoMirror: document.getElementById("dirAutoMirrorChk")?.checked ?? true,
         reuseHeroForDir: document.getElementById("dirReuseHeroChk")?.checked ?? true,
-        cellSize: Number(document.getElementById("dbCellSize")?.value || 256),
-        pixelCrisp: document.getElementById("dbPixelCrisp")?.checked ?? true,
+        ...directionalMotionFields("db"),
         seed: Number(document.getElementById("dirCharSeed")?.value || 21101),
       }),
     });

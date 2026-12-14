@@ -17,7 +17,7 @@ def test_powershell_downloader_delegates_without_weight_writes(target, expected,
     command = "function Invoke-WebRequest { throw 'Unexpected web request' }; function curl.exe { throw 'Unexpected legacy network command' }; function docker { throw 'Unexpected container command' }; function Remove-Item { throw 'Unexpected deletion' }; function python { $global:LASTEXITCODE=0; ConvertTo-Json -Compress -InputObject @($args) }; & '" + script + "' -Target " + target + " -VerifyOnly -Verification sha256 -Rehash"
     harness = tmp_path/'powershell_stub.ps1'
     harness.write_text(command, encoding='utf-8')
-    result = subprocess.run([shell,'-NoProfile','-File',str(harness)],capture_output=True,text=True,timeout=20)
+    result = subprocess.run([shell,'-NoProfile','-ExecutionPolicy','Bypass','-File',str(harness)],capture_output=True,text=True,timeout=20)
     assert result.returncode == 0, result.stderr
     args = json.loads(result.stdout)
     assert args[0].endswith('download_models.py')

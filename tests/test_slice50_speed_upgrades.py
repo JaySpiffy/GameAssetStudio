@@ -159,7 +159,7 @@ def test_wan_nvfp4_resolution_and_download_script(tmp_path: Path, monkeypatch: p
     from scripts.download_models import DOWNLOADS
     weights = {row["url"]: row["expected_bytes"] for row in DOWNLOADS if row["group"] == "anim_nvfp4"}
     for part in ("high", "low"):
-        url = f"https://huggingface.co/GitMylo/Wan_2.2_nvfp4/resolve/main/wan2.2_i2v_{part}_noise_14B_nvfp4_mixed.safetensors"
+        url = f"https://huggingface.co/GitMylo/Wan_2.2_nvfp4/resolve/5735fdd42b5e0f2c3a73462937a7c25314023497/wan2.2_i2v_{part}_noise_14B_nvfp4_mixed.safetensors"
         assert weights[url] == 10535921496
 
     # Dockerfile uses SageAttention 2.x multi-arch (RTX 30/40/50) block and omits sageattention==1.0.6

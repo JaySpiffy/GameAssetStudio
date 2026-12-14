@@ -15,6 +15,9 @@ set "COMPOSE=docker compose"
 if /i "%MODE%"=="lite" set "COMPOSE=docker compose -f docker-compose.yml -f docker-compose.lite.yml"
 if /i "%MODE%"=="remote" set "COMPOSE=docker compose -f docker-compose.remote.yml"
 
+call scripts\check-studio-owner.cmd
+if errorlevel 1 exit /b 1
+
 call :find_other_copies
 if defined OTHER_COPIES (
   echo.

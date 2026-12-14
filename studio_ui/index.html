@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <link rel="icon" href="data:,">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Spiffy Asset Studio — Community 1.3.0 Preview</title>
+<title>Spiffy Asset Studio — Community 1.3.1 Beta</title>
 <link rel="stylesheet" href="/static/css/tokens.css?v=slice47">
 <link rel="stylesheet" href="/static/css/layout.css?v=slice47">
 <link rel="stylesheet" href="/static/css/components.css?v=slice47">
@@ -20,7 +20,7 @@
       </div>
       <div style="min-width:0">
         <div class="brand-title">Spiffy Asset Studio</div>
-        <div class="brand-sub">Community 1.3 Preview</div>
+        <div class="brand-sub">Community 1.3.1 Beta</div>
       </div>
     </div>
 
@@ -138,7 +138,7 @@
         <button type="button" class="btn btn-sm" id="topbarShortcutsBtn" title="Global Keyboard Shortcuts (?)">?</button>
 
         <div class="status-pill adv-only" id="topQueuePill">
-          <span id="queueBadge">FIFO: 0</span>
+          <span id="queueBadge">Waiting: 0</span>
           <button type="button" class="btn btn-sm" id="queuePauseBtn">Pause</button>
         </div>
       </div>
@@ -491,7 +491,8 @@
               <div>
                 <label class="field-label" for="dirCharAnimModeSel">Animation Engine</label>
                 <select class="input" id="dirCharAnimModeSel">
-                  <option value="gpu_wan" selected>GPU Wan 2.2 Neural Motion (Real Limb Animation)</option>
+                  <option value="gpu_wan" selected>Fluid Video · Wan 2.2</option>
+                  <option value="keyframe_sprites">Keyframe Sprites · Qwen Edit</option>
                   <option value="fast_procedural">Static Wobble Preview (No Limb Animation — Instant)</option>
                 </select>
               </div>
@@ -501,6 +502,30 @@
                 <select class="input" id="dirCharTierSel">
                   <option value="fast8" selected>Balanced Qwen-Edit (8-step)</option>
                   <option value="pbr20">High Detail PBR (20-step)</option>
+                </select>
+              </div>
+
+              <div class="full-span">
+                <span class="field-label" id="dirQualityLabel">Animation Quality Presets</span>
+                <div id="dirQualityPresets" role="group" aria-labelledby="dirQualityLabel" style="display:flex;flex-wrap:wrap;gap:6px"></div>
+                <div class="field-hint" id="dirQualityHint" role="status"></div>
+              </div>
+              <div class="adv-only">
+                <label class="field-label" for="dirQualitySel">Wan Motion Tier</label>
+                <select class="input" id="dirQualitySel">
+                  <option value="" selected>Follow turnaround settings</option>
+                  <option value="fast480">480 px · 4 steps</option>
+                  <option value="high20">640 px · 20 steps</option>
+                </select>
+              </div>
+              <div class="adv-only">
+                <label class="field-label" for="dirBodyType">Motion rig</label>
+                <select id="dirBodyType" class="input"><option value="auto">Auto</option><option value="humanoid">Humanoid</option><option value="quadruped">Quadruped</option><option value="multi_legged">Mechanical walker</option></select>
+                <label class="field-label" for="dirFramesSel">Frames per Clip</label>
+                <select class="input" id="dirFramesSel">
+                <option value="4">4 frames</option><option value="6">6 frames</option>
+                  <option value="8" selected>8 frames</option>
+                  <option value="12">12 frames</option>
                 </select>
               </div>
 
@@ -527,6 +552,7 @@
                   <label><input type="checkbox" class="dir-action-cb" value="attack"> Attack</label>
                   <label><input type="checkbox" class="dir-action-cb" value="hurt"> Hurt</label>
                   <label><input type="checkbox" class="dir-action-cb" value="jump"> Jump</label>
+                  <label id="dirLandRow" hidden><input type="checkbox" class="dir-action-cb" value="land"> Land</label>
                   <label><input type="checkbox" class="dir-action-cb" value="attack_to_idle"> Attack→Idle</label>
                   <label><input type="checkbox" class="dir-action-cb" value="hurt_to_idle"> Hurt→Idle</label>
                   <label><input type="checkbox" class="dir-action-cb" value="jump_to_idle"> Jump→Idle</label>
@@ -536,12 +562,12 @@
               <div class="full-span" style="display:flex;gap:16px;flex-wrap:wrap;align-items:center">
                 <label style="font-size:12px;display:inline-flex;align-items:center;gap:6px"><input type="checkbox" id="dirAutoMirrorChk" checked> Auto-mirror W / NW / SW from E / NE / SE</label>
                 <label style="font-size:12px;display:inline-flex;align-items:center;gap:6px"><input type="checkbox" id="dirReuseHeroChk" checked> Reuse hero for matching facing</label>
-                <label style="font-size:12px;display:inline-flex;align-items:center;gap:6px"><input type="checkbox" id="dirPixelCrispChk"> Crisp pixel art</label>
+                <label style="font-size:12px;display:inline-flex;align-items:center;gap:6px"><input type="checkbox" id="dirPixelCrispChk"> Chunky 64px retro pixel-art</label>
               </div>
 
               <div class="adv-only">
                 <label class="field-label" for="dirCellSizeSel">Cell Size</label>
-                <select class="input" id="dirCellSizeSel"><option value="128">128 px</option><option value="192">192 px</option><option value="256" selected>256 px</option><option value="320">320 px</option></select>
+                <select class="input" id="dirCellSizeSel"><option value="128">128 px</option><option value="192">192 px</option><option value="256" selected>256 px</option><option value="320">320 px</option><option value="512">512 px</option></select>
               </div>
               <div class="adv-only">
                 <label class="field-label" for="dirCharSeed">Seed</label>
@@ -658,9 +684,19 @@
             </div>
 
             <div>
+              <label class="field-label" for="animDrawingMode">Animation mode</label>
+              <select class="input" id="animDrawingMode">
+                <option value="fluid_video">Fluid Video · Wan 2.2</option>
+                <option value="keyframe_sprites">Keyframe Sprites · Qwen Edit</option>
+              </select>
               <label class="field-label" for="animPresetSel">Animation Type</label>
               <select class="input" id="animPresetSel">
-                <option value="idle">Idle Breathing Loop</option>
+                <option value="run" hidden>Run</option>
+                <option value="jump" hidden>Jump</option>
+                <option value="land" hidden>Land</option>
+                <option value="tap" hidden>Tap</option>
+                <option value="ram" hidden>Ram</option>
+                <option value="idle" selected>Idle Breathing Loop</option>
                 <option value="walk_cycle">Walk Cycle (Loop)</option>
                 <option value="attack">Melee Attack (Wind-up -> Strike -> Recover)</option>
                 <option value="hurt">Hurt / Hit Recoil (One-Way)</option>
@@ -677,7 +713,7 @@
                 <option value="auto">Automatic from description</option>
                 <option value="humanoid">Humanoid / two-legged character</option>
                 <option value="quadruped">Four-legged</option>
-                <option value="multi_legged">Many-legged</option>
+                <option value="multi_legged">Mechanical walker / many-legged</option>
                 <option value="serpentine">Slithering</option>
                 <option value="amorphous">Soft body / slime</option>
                 <option value="flying">Flying with wings</option>
@@ -685,6 +721,13 @@
                 <option value="swimming">Swimming</option>
                 <option value="creature">Other / custom creature</option>
               </select>
+              <div id="animGuideRow">
+                <label class="field-label" for="animGuideMode">Motion guide</label>
+                <select id="animGuideMode" class="input">
+                  <option value="auto">Auto</option><option value="fun_control">Fun Control · fitted depth</option>
+                  <option value="none">Off · standard video</option>
+                </select>
+              </div>
               <small id="animBodyHint">Choose how it moves for imports or unusual creatures. Custom motion text replaces the preset instructions.</small>
             </div>
 
@@ -706,6 +749,7 @@
             <div>
               <label class="field-label" for="animFramesSel">Target Frame Count</label>
               <select class="input" id="animFramesSel" aria-describedby="animFramesHint animSheetSize">
+                <option value="4">4 frames</option>
                 <option value="6">6 frames</option>
                 <option value="8">8 frames</option>
                 <option value="12">12 frames</option>
@@ -724,6 +768,7 @@
                 <option value="128">128 px</option>
                 <option value="256" selected>256 px</option>
                 <option value="384">384 px</option>
+                <option value="512">512 px</option>
               </select>
               <div class="field-hint" id="animSheetSize" role="status" aria-live="polite"></div>
             </div>
@@ -733,7 +778,6 @@
               <select class="input" id="animVideoBackendSel">
                 <option value="wan2.2" selected>Wan 2.2 14B (Two-Phase Default)</option>
                 <option value="minimax_h3">MiniMax H3 (Video + Synced Audio)</option>
-                <option value="ltx_video">LTX-Video (Fast Single-Pass)</option>
                 <option value="custom_workflow">Custom ComfyUI Workflow JSON</option>
               </select>
               <div id="h3Terms" hidden role="region" aria-label="MiniMax H3 terms" style="margin-top:10px;line-height:1.5">
@@ -746,12 +790,19 @@
               </div>
             </div>
 
+            <div class="full-span">
+              <span class="field-label" id="animQualityLabel">Animation Quality Presets</span>
+              <div id="animQualityPresets" role="group" aria-labelledby="animQualityLabel" style="display:flex;flex-wrap:wrap;gap:6px"></div>
+              <div class="field-hint" id="animQualityHint" role="status"></div>
+            </div>
+
             <div>
               <label class="field-label" for="animQualitySel">Quality / Step Tier</label>
               <select class="input" id="animQualitySel">
-                <option value="lightning4" selected>Fast Distilled (4-6 Steps)</option>
-                <option value="pixel_high">Pixel Crisp (16 Steps)</option>
-                <option value="high20">High Detail (20 Steps)</option>
+                <option value="fast480">Fast Preview (480 px · 4 steps)</option>
+                <option value="lightning4" selected>Fast Distilled (512 px · 4 steps)</option>
+                <option value="pixel_high">Pixel Crisp (512 px · 16 steps)</option>
+                <option value="high20">High Detail (640 px · 20 steps)</option>
               </select>
             </div>
 
@@ -825,7 +876,7 @@
               <label class="field-label" for="animPixelGridSel">Pixel Art Grid</label>
               <select class="input" id="animPixelGridSel">
                 <option value="0" selected>Off (Full Detail)</option>
-                <option value="64">64 px</option>
+                <option value="64">64 px (Chunky Retro)</option>
                 <option value="96">96 px (Arcade)</option>
                 <option value="128">128 px</option>
               </select>
@@ -1597,6 +1648,19 @@
               </div>
             </div>
             <div class="anim-filmstrip" id="animFilmstrip"></div>
+            <details style="margin-top:12px">
+              <summary style="cursor:pointer">Repair this clip</summary>
+              <p class="field-hint">Scrub to an approved or rejected pose. Reroll replaces the current Qwen frame. For video, choose a damaged range between two good poses. Each repair saves a new job and leaves the original intact.</p>
+              <label class="field-label" for="repairPrompt">Pose or motion correction</label>
+              <input class="input" id="repairPrompt" placeholder="Keep the feet planted and extend only the near arm">
+              <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:8px">
+                <button type="button" class="btn btn-sm" id="rerollPose">Reroll current frame</button>
+                <label>First <input id="spanFirst" type="number" min="1" value="2" style="width:54px"></label>
+                <label>Last <input id="spanLast" type="number" min="1" value="3" style="width:54px"></label>
+                <button type="button" class="btn btn-sm" id="repairSpan">Repair span</button>
+              </div>
+              <p class="field-hint">Frame numbers match the player and start at 1. Both ends of the range are included.</p>
+            </details>
           </div>
 
           <!-- SLICE 41 STAGE 4: ENVIRONMENTS 4-PLANE PARALLAX TESTER -->
@@ -1929,7 +1993,8 @@
         <div style="display:flex;flex-direction:column;gap:14px;min-width:0">
           <div class="card">
             <strong>3×3 Seamless Wrap Check</strong>
-            <div id="wkTileWrapPreview" style="margin-top:8px;width:100%;height:150px;border-radius:8px;border:1px solid var(--line);background-repeat:repeat;background-size:50px 50px"></div>
+            <label>4 x 4 repeat <select id="wkRepeatTile" aria-label="Repeat preview tile"></select></label>
+            <div id="wkTileWrapPreview" style="margin-top:8px;width:min(100%,420px);aspect-ratio:1;border-radius:8px;background-repeat:repeat;background-size:25% 25%"></div>
             <div id="wkQaSummary" class="field-hint" style="margin-top:6px">Seam QA summary will appear here.</div>
           </div>
           <div class="card" id="wkBackdropPreviewWrap" style="display:none">
@@ -2901,6 +2966,7 @@
               <div><label class="field-label" for="wbLightZ">Light Z (<span id="wbLightZVal">0.34</span>)</label><input type="range" id="wbLightZ" min="0.08" max="0.90" step="0.02" value="0.34" style="width:100%"></div>
               <div><label class="field-label" for="wbAmbientInt">Ambient (<span id="wbAmbientVal">0.26</span>)</label><input type="range" id="wbAmbientInt" min="0.05" max="0.80" step="0.03" value="0.26" style="width:100%"></div>
               <div><label class="field-label" for="wbSpecularStr">Specular (<span id="wbSpecularVal">0.55</span>)</label><input type="range" id="wbSpecularStr" min="0" max="1.5" step="0.05" value="0.55" style="width:100%"></div>
+              <label><input type="checkbox" id="wbEmissionMask"> Highlight emission in pink</label>
               <div><label class="field-label" for="wbEmissiveStr">Emissive (<span id="wbEmissiveVal">1.35</span>)</label><input type="range" id="wbEmissiveStr" min="0" max="2.5" step="0.05" value="1.35" style="width:100%"></div>
               <div class="full-span" style="display:flex;gap:12px;flex-wrap:wrap">
                 <label style="font-size:12px;display:inline-flex;align-items:center;gap:5px"><input type="checkbox" id="wbLightRimChk" checked> Cool Rim Fill Light</label>
@@ -3488,14 +3554,36 @@
       </div>
       <div>
         <label class="field-label" for="dbAnimMode">Animation Mode</label>
-        <select class="input" id="dbAnimMode"><option value="gpu_wan" selected>GPU Wan 2.2</option><option value="fast_procedural">Fast Procedural</option></select>
+        <select class="input" id="dbAnimMode"><option value="gpu_wan" selected>Fluid Video · Wan 2.2</option><option value="keyframe_sprites">Keyframe Sprites · Qwen Edit</option><option value="fast_procedural">Fast Procedural</option></select>
       </div>
+      <div class="full-span">
+        <span class="field-label" id="dbQualityLabel">Animation Quality Presets</span>
+        <div id="dbQualityPresets" role="group" aria-labelledby="dbQualityLabel" style="display:flex;flex-wrap:wrap;gap:6px"></div>
+        <div class="field-hint" id="dbQualityHint" role="status"></div>
+      </div>
+      <div class="adv-only">
+        <label class="field-label" for="dbQualitySel">Wan Motion Tier</label>
+        <select class="input" id="dbQualitySel">
+          <option value="" selected>Follow turnaround settings</option>
+          <option value="fast480">480 px · 4 steps</option>
+          <option value="high20">640 px · 20 steps</option>
+        </select>
+      </div>
+      <div class="adv-only">
+        <label class="field-label" for="dbFramesSel">Frames per Clip</label>
+        <select class="input" id="dbFramesSel">
+                <option value="4">4 frames</option><option value="6">6 frames</option>
+          <option value="8" selected>8 frames</option>
+          <option value="12">12 frames</option>
+        </select>
+      </div>
+
       <div>
         <label class="field-label" for="dbCellSize">Cell Size</label>
-        <select class="input" id="dbCellSize"><option value="128">128 px</option><option value="192">192 px</option><option value="256" selected>256 px</option></select>
+        <select class="input" id="dbCellSize"><option value="128">128 px</option><option value="192">192 px</option><option value="256" selected>256 px</option><option value="512">512 px</option></select>
       </div>
       <div style="display:flex;align-items:end;padding-bottom:6px">
-        <label style="font-size:12px;display:inline-flex;align-items:center;gap:6px"><input type="checkbox" id="dbPixelCrisp" checked> Crisp Pixel Art</label>
+        <label style="font-size:12px;display:inline-flex;align-items:center;gap:6px"><input type="checkbox" id="dbPixelCrisp"> Chunky 64px retro pixel-art</label>
       </div>
     </div>
     <div style="display:flex;justify-content:flex-end;gap:8px">
@@ -3586,10 +3674,10 @@
 <div class="toast-bar" id="toastBar" role="status" aria-live="polite"></div>
 
 
-<script src="/static/js/app_core.js?v=slice47"></script>
-<script src="/static/js/app_studios.js?v=121"></script>
+<script src="/static/js/app_core.js?v=131-stage1"></script>
+<script src="/static/js/app_studios.js?v=131-stage1"></script>
 <script src="/static/js/app_workbench.js?v=slice47"></script>
-<script src="/static/js/app_canvas_stages.js?v=slice47"></script>
+<script src="/static/js/app_canvas_stages.js?v=131-stage1"></script>
 <script src="/static/js/app_pro_editors.js?v=slice47"></script>
 <dialog id="runtimeDoctorDialog" class="runtime-doctor" aria-labelledby="runtimeDoctorTitle">
   <header><h2 id="runtimeDoctorTitle">Local generation setup</h2><button type="button" class="btn btn-sm" id="runtimeDoctorClose">Close</button></header>

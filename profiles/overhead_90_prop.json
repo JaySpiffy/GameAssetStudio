@@ -1,0 +1,21 @@
+{
+  "profileName": "overhead_90_prop",
+  "assetCategory": "world_prop",
+  "anchor": "center",
+  "description": "Strict overhead 90-degree props for maps and tactical games.",
+  "mode": "concept",
+  "quant": "nvfp4",
+  "noLightning": true,
+  "easyCache": 0.15,
+  "steps": 20,
+  "cfg": 3.5,
+  "width": 768,
+  "height": 768,
+  "cutout": "birefnet",
+  "exportSize": 256,
+  "padMargin": 16,
+  "pixelArtGrid": 0,
+  "stylePrefix": "strict 90-degree straight-down orthographic bird\u2019s-eye plan view, only the top surface visible, no side faces, no horizon, single isolated 2D game environment prop object centered cleanly with generous margin on uniform solid #1B1E24 flat matte background, crisp readable silhouette, consistent 2D game art shading, zero floor tile, zero UI frame, zero text:",
+  "negativePrompt": "floor background, ground plane tile, grass patch underneath, UI frame, square card, multiple separate scattered props, cast shadow, text, watermark, cropped edges, blurry, low camera angle, eye-level view, worm's-eye view, front-only elevation",
+  "cameraLock": "strict 90-degree straight-down orthographic bird\u2019s-eye plan view, only the top surface visible, no side faces, no horizon"
+}

@@ -993,6 +993,17 @@ def apply_advanced_corrections(im: Image.Image, ops: dict[str, Any] | None) -> I
 
 def apply_pixel_ops_to_image(im: Image.Image, ops: dict[str, Any]) -> tuple[Image.Image, list[str]]:
     """Apply declarative pixel drawing, remap, dithering, outline, and tone curves to an RGBA image."""
+    supported = {"pixels", "strokes", "lines", "rects", "ellipses", "flood_fills",
+                 "symmetry_x", "symmetry_y", "symmetry_axis_x", "symmetry_axis_y",
+                 "palette_remap", "remap_tolerance", "corrections", "dither_palette",
+                 "dither_mode", "dither_strength", "dither_color_space", "pixel_outline",
+                 "fill_interior_holes"}
+    unknown = set(ops) - supported
+    if unknown:
+        raise ValueError("Unknown pixel operations: " + ", ".join(sorted(unknown)) +
+                         ". For colour swaps use palette_remap with a map of source to target hex colours.")
+    if "palette_remap" in ops and not isinstance(ops["palette_remap"], dict):
+        raise ValueError("palette_remap must be a map of source to target hex colours.")
     cur = im.convert("RGBA")
     arr = np.asarray(cur, dtype=np.uint8).copy()
     sym_x = bool(ops.get("symmetry_x", False))
@@ -1325,6 +1336,10 @@ def apply_pixel_edit_to_target(
         bdir = ctx["backup_dir"]
         lbl = f"Pixel Edit ({', '.join(labels[:3])})" if labels else "Pixel Edit"
         base_version_details: dict[str, Any] = {
+            "before_rgba_sha256": pre_rgba_sha,
+            "after_rgba_sha256": refinement._hash_rgba_image(edited_im),
+            "ops": ops, "canvas_replacement": bool(canvas_b64),
+            "region": raw_rbox,
             "frame_index": fidx,
             "apply_all_frames": apply_all_frames,
             "labels": labels,

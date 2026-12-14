@@ -31,7 +31,7 @@ DIRECTION_SETS: dict[str, tuple[str, ...]] = {
 MIRROR_SOURCE: dict[str, str] = {"w": "e", "nw": "ne", "sw": "se"}
 ALLOWED_ACTIONS = ("idle", "walk", "run", "attack", "hurt", "jump")
 TRANSITION_ACTIONS = ("walk_to_idle", "run_to_idle", "attack_to_idle", "hurt_to_idle", "jump_to_idle")
-ALLOWED_ANIM_MODES = {"gpu_wan", "fast_procedural"}
+ALLOWED_ANIM_MODES = {"gpu_wan", "fast_procedural", "keyframe_sprites"}
 VALID_REVIEW_STATES = {"pending", "approved", "rejected"}
 VALID_RECOMMEND_STATES = {"approve", "reject", "needs_review"}
 
@@ -209,6 +209,9 @@ def resolve_motion_body(identity, source_hint: str, fallback: str, requested: st
     if requested != "auto":
         return requested
     blob = _archetype_blob(identity, source_hint).strip() or fallback.lower()
+    from studio_runtime import mechanical
+    if mechanical.machine_hint(blob, fallback) and not re.search(r"\b(?:humanoid|bipedal)\b", blob):
+        return "quadruped" if "quadruped" in blob else "multi_legged"
     # Motion intent in the source can be more specific than limb count.
     # Standing poses with folded wings retain their normal ground gait.
     if (re.search(r"\b(?:flying|in flight|flapping|wingbeats?|soaring)\b", blob)
@@ -963,6 +966,17 @@ def run_directional_character_qa(kit_dir: Path, kit: dict[str, Any]) -> dict[str
             flags.append("direction_color_drift")
             score -= 20
 
+    hero = dir_paths_by_id.get(kit.get("hero_facing"))
+    if hero:
+        from studio_runtime import visual_review
+        with Image.open(hero) as anchor:
+            for facing, path in dir_paths_by_id.items():
+                if path == hero:
+                    continue
+                with Image.open(path) as view:
+                    if visual_review.costume_change(anchor, view):
+                        flags.append("wardrobe_review_" + facing)
+
     if clipped_dirs > 0:
         flags.append("direction_edge_clipped")
         score -= 15
@@ -1062,6 +1076,13 @@ def run_directional_character_qa(kit_dir: Path, kit: dict[str, Any]) -> dict[str
         # Apply the same checks to generated, mirrored and procedural clips.
         from studio_runtime import asset_qa as _aq
         aqa = _aq.analyze_animation_qa(sp, aj)
+        from studio_runtime import visual_review
+        with Image.open(sp) as sheet:
+            cells = [sheet.crop((f["x"], f["y"], f["x"]+f["w"], f["y"]+f["h"]))
+                     for f in aj.get("frames", [])]
+        if cells:
+            reference = dir_paths_by_id.get(clip.get("direction"))
+            visual_review.attach(aqa, visual_review.motion(cells, cname, reference, aj.get("bodyType") or body_archetype))
         shared_qa_flags.update(aqa.get("qa_flags") or [])
         csrc = str(clip.get("source_kind") or "")
         motion_source = clip.get("motion_source") or aj.get("motionSource")
@@ -1318,6 +1339,9 @@ def create_directional_kit(
     reuse_hero_for_dir: bool = True,
     hero_facing: str = "e",
     anim_mode: str = "fast_procedural",
+    motion_body: str = "auto",
+    quality_tier: str = "",
+    target_frames: int = 8,
     cell_size: int = 256,
     fps: int = 12,
     pixel_crisp: bool = False,
@@ -1332,16 +1356,30 @@ def create_directional_kit(
     directions = DIRECTION_SETS[dmode]
 
     act_in = [str(a).strip().lower() for a in (actions if actions is not None else ["idle", "walk"]) if str(a).strip()]
-    bad_acts = [a for a in act_in if a not in ALLOWED_ACTIONS and a not in TRANSITION_ACTIONS]
+    key_mode = str(anim_mode).strip().lower() == "keyframe_sprites"
+    if key_mode:
+        from studio_runtime.sprite_keys import beats
+        if not generate_gpu:
+            raise ValueError("Keyframe sprites require generation. Choose Fast Procedural for a preview.")
+        for action in act_in:
+            beats(action,target_frames)
+    bad_acts = [a for a in act_in if not key_mode and a not in ALLOWED_ACTIONS and a not in TRANSITION_ACTIONS]
     if bad_acts:
         raise ValueError(f"Unsupported actions {bad_acts!r}; allowed: {ALLOWED_ACTIONS}")
     acts = list(dict.fromkeys(act_in))
 
     amode = str(anim_mode or "fast_procedural").strip().lower()
+    if motion_body not in MOTION_BODY_TYPES:
+        raise ValueError("Unsupported motion rig")
     if amode not in ALLOWED_ANIM_MODES:
         raise ValueError(f"Unsupported anim_mode {amode!r}; allowed: {sorted(ALLOWED_ANIM_MODES)}")
 
-    csz = max(64, min(384, int(cell_size)))
+    quality_tier = str(quality_tier or "").strip().lower()
+    if quality_tier not in ("", "fast480", "high20"):
+        raise ValueError("Directional quality_tier must be fast480 or high20")
+    if not 4 <= target_frames <= 48:
+        raise ValueError("target_frames must be between 4 and 48")
+    csz = max(64, min(512, int(cell_size)))
     fps_val = max(4, min(30, int(fps)))
     hf = str(hero_facing or "e").strip().lower()
     if hf not in DIRECTION_SETS["8dir"]:
@@ -1433,7 +1471,7 @@ def create_directional_kit(
                     clip_name=cname,
                     action=act,
                     direction=d,
-                    frame_count=8,
+                    frame_count=target_frames,
                     cell_size=csz,
                     fps=fps_val,
                     pixel_crisp=bool(pixel_crisp),
@@ -1462,6 +1500,9 @@ def create_directional_kit(
         "reuse_hero_for_dir": bool(reuse_hero_for_dir),
         "hero_facing": hf,
         "anim_mode": amode,
+        "motion_body": motion_body,
+        "quality_tier": quality_tier,
+        "target_frames": target_frames,
         "cell_size": csz,
         "fps": fps_val,
         "pixel_crisp": bool(pixel_crisp),
@@ -1848,6 +1889,8 @@ def clone_directional_kit(
         "reuse_hero_for_dir": bool(src.get("reuse_hero_for_dir", True)),
         "hero_facing": src.get("hero_facing", "e"),
         "anim_mode": src.get("anim_mode", "fast_procedural"),
+        "quality_tier": src.get("quality_tier", ""),
+        "target_frames": src.get("target_frames", 8),
         "cell_size": csz,
         "fps": int(src.get("fps") or 12),
         "pixel_crisp": bool(src.get("pixel_crisp", False)),
@@ -1959,3 +2002,21 @@ def correct_creature_facing(
             images[d] = mirror_sprite_horizontal(im)
             flipped.append(d)
     return flipped
+
+
+def action_endpoint(preset, prompt, identical, has_poses=False):
+    """Avoid conditioning both ends on the same pose for a short, non-looping action."""
+    if has_poses or not identical:
+        return prompt, False
+    action = preset.lower()
+    if action == "transition_one_way" and re.search(r"\b(land(?:ing)?|touch down|knees.*compress)\b", prompt, re.I):
+        action = "land"
+    beats = {
+        "land": "Both soles contact the floor, hips drop visibly into a deep knee bend, then the body rises.",
+        "hurt": "Shoulders recoil sharply backward, head follows, knees flex, then recover the guarded stance.",
+        "attack": "Wind up, extend the striking limb to a clear silhouette beyond the starting outline, then recover.",
+        "jump": "Crouch, push off with both feet and rise to a clear airborne apex.",
+    }
+    if action not in beats:
+        return prompt, False
+    return beats[action] + " " + prompt, True

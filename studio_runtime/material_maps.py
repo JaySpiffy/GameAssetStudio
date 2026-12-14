@@ -357,7 +357,7 @@ def compute_material_maps(
         bg_den_l = ndimage.gaussian_filter(fg_f, sigma=big_sigma, mode=conv_mode)
         local_bg_l = np.where(fg_f > 0.5, bg_num_l / np.maximum(bg_den_l, 1e-4), val)
         prominence = np.maximum(val - local_bg_s, val - local_bg_l)
-        vivid = (val >= ethresh) & ((sat >= esat) | (val >= 0.93)) & (prominence > 0.16)
+        vivid = (val >= max(ethresh, 0.9)) & ((sat >= esat) | (val >= 0.93)) & (prominence > 0.16)
         v_score = np.clip((val - (ethresh - 0.08)) / max(0.08, 1.08 - ethresh), 0.0, 1.0)
         s_score = np.where(val >= 0.93, 1.0, np.clip((sat - (esat - 0.08)) / max(0.1, 1.08 - esat), 0.0, 1.0))
         p_score = np.clip((prominence - 0.10) / 0.24, 0.0, 1.0)
@@ -369,6 +369,7 @@ def compute_material_maps(
             fg_count = max(1, int(fg_mask.sum()))
             sat_glow = fg_mask & (val >= ethresh) & (sat >= esat)
             standalone_orb = (
+                (float(val[fg_mask].max()) >= 0.94) and
                 (float(sat_glow.sum()) / float(fg_count) >= 0.20)
                 and (val >= ethresh).any()
             )
@@ -380,7 +381,18 @@ def compute_material_maps(
             if np.any(extra):
                 e_strength = np.where(extra, v_score * 0.85, e_strength)
 
-        e_strength = ndimage.gaussian_filter(e_strength.astype(np.float32), sigma=0.9, mode=conv_mode)
+        # Feather inwards. Blurring an unclipped mask illuminates neighbouring housing.
+        core = (e_strength > .05) & (val >= ethresh)
+        labels, count = ndimage.label(core)
+        if count and not is_tile:
+            sizes = np.bincount(labels.ravel())
+            if sizes[1:].max() > 256:
+                core &= sizes[labels] >= max(4, sizes[1:].max()*.008)
+                # A broad glass aperture can tolerate a one-pixel inset at its lip.
+                inset = ndimage.binary_erosion(core)
+                core &= inset | (sizes[labels] < 256)
+        soft = ndimage.gaussian_filter(e_strength.astype(np.float32), sigma=0.9, mode=conv_mode)
+        e_strength = np.where(core, soft, 0.) if not is_tile else soft
 
     if not is_tile:
         e_strength = e_strength * alpha
@@ -683,9 +695,54 @@ def _build_map_urls(target: dict[str, str], mdir: Path) -> dict[str, str]:
     urls = {}
     for name in ("normal", "height", "emissive", "roughness", "lit_preview"):
         fp = mdir / f"{name}.png"
+        if name == "emissive" and not fp.is_file():
+            continue
         v = int(fp.stat().st_mtime * 1000) if fp.is_file() else int(time.time() * 1000)
         urls[name] = f"/api/workbench/materials/file?{urlencode({**base_q, 'map': name, 'v': v})}"
     return urls
+
+
+def remove_base_reflection(emission, albedo):
+    """Keep illuminated apertures, rejecting a separate wide foot below them."""
+    rgb = np.array(emission)
+    bounds = albedo.convert("RGBA").getchannel("A").getbbox()
+    if not bounds:
+        return emission
+    left, top, right, bottom = bounds
+    labels, _ = ndimage.label(rgb.max(axis=2) > 8)
+    areas = np.bincount(labels.ravel())
+    if len(areas) > 1:
+        small = areas < areas[1:].max() * .025
+        small[0] = False
+        rgb[small[labels]] = 0
+    labels, _ = ndimage.label(rgb.max(axis=2) > 20)
+    for y, x in ndimage.find_objects(labels):
+        if (y.start > top + .72 * (bottom - top) and x.stop - x.start > .5 * (right - left)
+                and x.stop - x.start > 2 * (y.stop - y.start)):
+            rgb[max(top, y.start - 1):] = 0
+            break
+    return Image.fromarray(rgb)
+
+
+def liquid_emission(emission):
+    """Keep the main glowing pool, dropping small detached reflections on the vessel."""
+    rgb = np.asarray(emission)
+    labels, count = ndimage.label(rgb.max(axis=2) > 0)
+    if not count:
+        return emission
+    size = np.bincount(labels.ravel())
+    limit = max(1, size[1:].max() * .05)
+    return Image.fromarray(np.where((size[labels] >= limit)[:, :, None], rgb, 0).astype(np.uint8))
+
+
+def non_emissive_brief(brief):
+    if re.search(r"\bglowing\b.{0,55}\b(liquid|potion|pool)\b", brief, re.I):
+        return False
+    if re.search(r"\b(unlit|non[- ]?emissive|not glowing|no glow|extinguished)\b", brief, re.I):
+        return True
+    ordinary = re.search(r"\b(wicker|basket|straw|weaving|plinth|pedestal|dry grass|oak|wood(?:en)?|pine|timber|planked)\b", brief, re.I)
+    light = re.search(r"\b(glow(?:s|ing)?|emissive|incandescent|luminous|on fire|lit from inside|lantern|torch|flame|candle)\b", brief, re.I)
+    return bool(ordinary and not light)
 
 
 def generate_material_maps(
@@ -701,6 +758,17 @@ def generate_material_maps(
     ttype = ctx["target_type"]
     auto_params = dict(params or {})
     item_id_low = str(ctx["item_id"]).lower()
+    brief = ""
+    if ttype == "job_still":
+        path = ctx["root_dir"] / "manifest.json"
+        if path.is_file():
+            items = json.loads(path.read_text(encoding="utf-8-sig")).get("stills", [])
+            for item in items:
+                if item_id_low.removeprefix("still:") == str(item.get("name")).lower():
+                    brief = item.get("brief") or item.get("prompt") or ""
+                    if non_emissive_brief(brief) and normalize_material_params(auto_params)["emissive_mode"] == "auto_glow":
+                        auto_params["emissive_mode"] = "off"
+                    break
     if ttype == "world_component" and "tile_mode" not in auto_params and "tileMode" not in auto_params:
         if item_id_low.startswith("tile_") and "atlas" not in item_id_low:
             auto_params["tile_mode"] = True
@@ -711,6 +779,18 @@ def generate_material_maps(
     maps, metrics, albedo_full = _compute_maps_for_source(src_info, params=auto_params, target_kind=ttype)
     cfg = metrics.get("params") or normalize_material_params(auto_params)
 
+    windows_only = (re.search(r"\bonly\b.{0,70}\b(?:windows?|arches|panes?)\b", brief, re.I)
+                    or re.search(r"\bglowing slots?\b", brief, re.I))
+    liquid = re.search(r"\b(cauldron|pool|liquid|potion)\b", brief, re.I)
+    if cfg["emissive_mode"] == "auto_glow" and (liquid or windows_only or re.search(r"(?i)kiln|aperture|furnace", brief)):
+        maps["emissive"] = (liquid_emission(maps["emissive"]) if liquid else
+                            remove_base_reflection(maps["emissive"], albedo_full))
+        fg = np.asarray(albedo_full.convert("RGBA"))[:, :, 3] > 128
+        lit = np.asarray(maps["emissive"]).max(axis=2) > 20
+        coverage = round(100 * int((lit & fg).sum()) / max(1, int(fg.sum())), 2)
+        metrics["emissive_coverage_pct"] = coverage
+        if coverage <= 20 and "excessive_emissive_coverage" in metrics.get("qa_warnings", []):
+            metrics["qa_warnings"].remove("excessive_emissive_coverage")
     # Preview on single sprite or first cell for crisp lighting inspection
     if src_info["kind"] == "sheet" and src_info["frames"]:
         cw, ch = src_info["frames"][0].size
@@ -747,9 +827,15 @@ def generate_material_maps(
         },
         "generated_at": now,
     }
+    if not maps["emissive"].getbbox():
+        record["files"].pop("emissive")
     if save:
         mdir.mkdir(parents=True, exist_ok=True)
-        for key in ("normal", "height", "emissive", "roughness"):
+        if "emissive" not in record["files"]:
+            (mdir / "emissive.png").unlink(missing_ok=True)
+        for key in maps:
+            if key not in record["files"]:
+                continue
             _save_png_atomic(maps[key], mdir / f"{key}.png")
         _save_png_atomic(lit_preview, mdir / "lit_preview.png")
         _write_json_atomic(mdir / "materials.json", record)
@@ -781,6 +867,13 @@ def get_material_maps(roots: dict[str, Path], target: dict[str, Any]) -> dict[st
     }
 
 
+def _optional_emission(mdir: Path, size: tuple[int, int]) -> Image.Image:
+    if not (mdir / "emissive.png").is_file():
+        return Image.new("RGB", size)
+    with Image.open(mdir / "emissive.png") as im:
+        return im.convert("RGB")
+
+
 def preview_material_lighting(
     roots: dict[str, Path],
     target: dict[str, Any],
@@ -804,8 +897,7 @@ def preview_material_lighting(
         invert_y = bool((saved_meta.get("params") or {}).get("invert_y", False))
         with Image.open(mdir / "normal.png") as im_n:
             norm_full = im_n.convert("RGB")
-        with Image.open(mdir / "emissive.png") as im_e:
-            em_full = im_e.convert("RGB")
+        em_full = _optional_emission(mdir, norm_full.size)
         with Image.open(mdir / "roughness.png") as im_r:
             rough_full = im_r.convert("RGB")
         albedo_full = src_info["albedo"]
@@ -889,7 +981,7 @@ def apply_material_brush_strokes(
     ctx = refinement._resolve_target_context(roots, target)
     mdir = _material_sidecar_dir(ctx)
     mfile = mdir / "materials.json"
-    if not mfile.is_file() or not (mdir / f"{ch}.png").is_file():
+    if not mfile.is_file() or (ch != "emissive" and not (mdir / f"{ch}.png").is_file()):
         generate_material_maps(roots, target, save=True)
     record = json.loads(mfile.read_text(encoding="utf-8"))
     cfg = normalize_material_params(record.get("params"))
@@ -897,8 +989,12 @@ def apply_material_brush_strokes(
     albedo_full = src_info["albedo"].convert("RGBA")
     alpha = np.asarray(albedo_full, dtype=np.float32)[:, :, 3] / 255.0
 
-    with Image.open(mdir / f"{ch}.png") as im_c:
-        ch_im = im_c.convert("RGB")
+    if ch == "emissive":
+        ch_im = _optional_emission(mdir, albedo_full.size)
+        record["files"]["emissive"] = "emissive.png"
+    else:
+        with Image.open(mdir / f"{ch}.png") as im_c:
+            ch_im = im_c.convert("RGB")
     w, h = ch_im.size
     arr = np.asarray(ch_im, dtype=np.float32) / 255.0
 
@@ -976,8 +1072,7 @@ def apply_material_brush_strokes(
 
     with Image.open(mdir / "normal.png") as im_n:
         norm_im = im_n.convert("RGB")
-    with Image.open(mdir / "emissive.png") as im_e:
-        em_im = im_e.convert("RGB")
+    em_im = _optional_emission(mdir, norm_im.size)
     with Image.open(mdir / "roughness.png") as im_r:
         rough_im = im_r.convert("RGB")
 
@@ -1079,10 +1174,10 @@ def _unity_tex_meta(
 ) -> str:
     sec_lines = ["  secondarySpriteTextures: []"]
     if secondary_textures and is_sprite and not is_normal:
-        sec_lines = ["  secondarySpriteTextures:"]
+        sec_lines = ["    secondaryTextures:"]
         for sname, sguid in secondary_textures:
-            sec_lines.append(f"  - name: {sname}")
-            sec_lines.append(f"    texture: {{fileID: 2800000, guid: {sguid}, type: 3}}")
+            sec_lines.append(f"    - name: {sname}")
+            sec_lines.append(f"      texture: {{fileID: 2800000, guid: {sguid}, type: 3}}")
     tex_type = 1 if is_normal else (8 if is_sprite else 0)
     alpha_trans = 0 if (is_normal or not srgb) else 1
     srgb_val = 0 if (is_normal or not srgb) else 1
@@ -1121,10 +1216,13 @@ def _unity_tex_meta(
         "  externalObjects: {}",
         "  serializedVersion: 13",
         f"  textureType: {tex_type}",
-        *sprite_lines,
         f"  alphaIsTransparency: {alpha_trans}",
-        f"  sRGBTexture: {srgb_val}",
-        *sec_lines,
+        "  mipmaps:",
+        "    enableMipMap: 0",
+        f"    sRGBTexture: {srgb_val}",
+        *sprite_lines,
+        *([] if has_multi or not is_sprite else ["  spriteSheet:", "    serializedVersion: 2", "    sprites: []"]),
+        *(sec_lines if secondary_textures and is_sprite else []),
         "  platformSettings: []",
         "",
     ]
@@ -1165,7 +1263,10 @@ def export_material_bundle(
     tex_dir.mkdir(parents=True, exist_ok=True)
     albedo_path = tex_dir / f"{slug}.png"
     src_info["albedo"].save(albedo_path, "PNG")
+    has_emission = (mdir / "emissive.png").is_file()
     for k in ("normal", "height", "emissive", "roughness"):
+        if k == "emissive" and not has_emission:
+            continue
         shutil.copy2(mdir / f"{k}.png", tex_dir / f"{slug}_{k}.png")
     with Image.open(mdir / "roughness.png") as r_im:
         spec_arr = (255 - np.asarray(r_im.convert("L"), dtype=np.uint8)).astype(np.uint8)
@@ -1201,39 +1302,40 @@ def export_material_bundle(
         )
         engine_files.append(ct_rel)
 
-        sh_rel = f"materials/{slug}_emissive.gdshader"
-        (pack_dir / sh_rel).write_text(
-            "\n".join([
-                "shader_type canvas_item;",
-                "render_mode unshaded, blend_add;",
-                "",
-                "uniform float emissive_strength : hint_range(0.0, 4.0) = 1.35;",
-                "",
-                "void fragment() {",
-                "\tvec4 em_col = texture(TEXTURE, UV);",
-                "\tCOLOR = vec4(em_col.rgb * emissive_strength, em_col.a);",
-                "}",
-                "",
-            ]),
-            encoding="utf-8",
-        )
-        engine_files.append(sh_rel)
+        if has_emission:
+            sh_rel = f"materials/{slug}_emissive.gdshader"
+            (pack_dir / sh_rel).write_text(
+                "\n".join([
+                    "shader_type canvas_item;",
+                    "render_mode unshaded, blend_add;",
+                    "",
+                    "uniform float emissive_strength : hint_range(0.0, 4.0) = 1.35;",
+                    "",
+                    "void fragment() {",
+                    "\tvec4 em_col = texture(TEXTURE, UV);",
+                    "\tCOLOR = vec4(em_col.rgb * emissive_strength, em_col.a);",
+                    "}",
+                    "",
+                ]),
+                encoding="utf-8",
+            )
+            engine_files.append(sh_rel)
 
-        mat_rel = f"materials/{slug}_emissive_mat.tres"
-        (pack_dir / mat_rel).write_text(
-            "\n".join([
-                '[gd_resource type="ShaderMaterial" load_steps=2 format=3]',
-                "",
-                f'[ext_resource type="Shader" path="{res_root}/{sh_rel}" id="1_sh"]',
-                "",
-                "[resource]",
-                'shader = ExtResource("1_sh")',
-                "shader_parameter/emissive_strength = 1.35",
-                "",
-            ]),
-            encoding="utf-8",
-        )
-        engine_files.append(mat_rel)
+            mat_rel = f"materials/{slug}_emissive_mat.tres"
+            (pack_dir / mat_rel).write_text(
+                "\n".join([
+                    '[gd_resource type="ShaderMaterial" load_steps=2 format=3]',
+                    "",
+                    f'[ext_resource type="Shader" path="{res_root}/{sh_rel}" id="1_sh"]',
+                    "",
+                    "[resource]",
+                    'shader = ExtResource("1_sh")',
+                    "shader_parameter/emissive_strength = 1.35",
+                    "",
+                ]),
+                encoding="utf-8",
+            )
+            engine_files.append(mat_rel)
 
         gd_rel = "scenes/light_orbit.gd"
         (pack_dir / gd_rel).write_text(
@@ -1266,9 +1368,9 @@ def export_material_bundle(
                 "[gd_scene load_steps=7 format=3]",
                 "",
                 f'[ext_resource type="Texture2D" path="{res_root}/{ct_rel}" id="1_ctex"]',
-                f'[ext_resource type="Material" path="{res_root}/{mat_rel}" id="2_mat"]',
+                *([f'[ext_resource type="Material" path="{res_root}/{mat_rel}" id="2_mat"]'] if has_emission else []),
                 f'[ext_resource type="Script" path="{res_root}/{gd_rel}" id="3_lscr"]',
-                f'[ext_resource type="Texture2D" path="{res_root}/textures/{slug}_emissive.png" id="4_em"]',
+                *([f'[ext_resource type="Texture2D" path="{res_root}/textures/{slug}_emissive.png" id="4_em"]'] if has_emission else []),
                 "",
                 '[sub_resource type="Gradient" id="Grad_light"]',
                 "colors = PackedColorArray(1, 1, 1, 1, 1, 1, 1, 0)",
@@ -1290,11 +1392,13 @@ def export_material_bundle(
                 'texture = ExtResource("1_ctex")',
                 *frame_props,
                 "",
-                '[node name="EmissiveOverlay" type="Sprite2D" parent="LitSprite"]',
-                'texture = ExtResource("4_em")',
-                *frame_props,
-                'material = ExtResource("2_mat")',
-                "",
+                *([
+                    '[node name="EmissiveOverlay" type="Sprite2D" parent="LitSprite"]',
+                    'texture = ExtResource("4_em")',
+                    *frame_props,
+                    'material = ExtResource("2_mat")',
+                    "",
+                ] if has_emission else []),
                 '[node name="DynamicPointLight" type="PointLight2D" parent="."]',
                 "position = Vector2(-120, -90)",
                 "color = Color(1, 0.85, 0.62, 1)",
@@ -1320,8 +1424,7 @@ def export_material_bundle(
             h_l = np.asarray(ih.convert("L"), dtype=np.uint8)
         with Image.open(mdir / "roughness.png") as ir:
             smooth_l = (255 - np.asarray(ir.convert("L"), dtype=np.uint8)).astype(np.uint8)
-        with Image.open(mdir / "emissive.png") as ie:
-            em_l = np.asarray(ie.convert("L"), dtype=np.uint8)
+        em_l = np.asarray(_optional_emission(mdir, src_info["albedo"].size).convert("L"), dtype=np.uint8)
         alb_a = np.asarray(src_info["albedo"].convert("RGBA"), dtype=np.uint8)[:, :, 3]
         mask_img = Image.fromarray(np.dstack([h_l, smooth_l, em_l, alb_a]), "RGBA")
 
@@ -1335,7 +1438,8 @@ def export_material_bundle(
         shutil.copy2(albedo_path, u_alb)
         shutil.copy2(mdir / "normal.png", u_norm)
         mask_img.save(u_mask, "PNG")
-        shutil.copy2(mdir / "emissive.png", u_em)
+        if has_emission:
+            shutil.copy2(mdir / "emissive.png", u_em)
         shutil.copy2(mdir / "height.png", u_h)
         shutil.copy2(mdir / "roughness.png", u_r)
 
@@ -1351,7 +1455,7 @@ def export_material_bundle(
         (u_dir / f"{slug}.png.meta").write_text(
             _unity_tex_meta(
                 g_alb, is_normal=False, srgb=True, is_sprite=True,
-                secondary_textures=[("_NormalMap", g_norm), ("_MaskTex", g_mask)],
+                secondary_textures=[("_NormalMap", g_norm), ("_MaskTex", g_mask)] + ([("_EmissiveTex", g_em)] if has_emission else []),
                 sheet_frames=seq_frames, sheet_height=seq_h,
             ),
             encoding="utf-8",
@@ -1364,7 +1468,8 @@ def export_material_bundle(
             _unity_tex_meta(g_mask, is_normal=False, srgb=False, is_sprite=False),
             encoding="utf-8",
         )
-        (u_dir / f"{slug}_Emissive.png.meta").write_text(_unity_tex_meta(g_em, is_normal=False, srgb=True, is_sprite=False), encoding="utf-8")
+        if has_emission:
+            (u_dir / f"{slug}_Emissive.png.meta").write_text(_unity_tex_meta(g_em, is_normal=False, srgb=True, is_sprite=False), encoding="utf-8")
         (u_dir / f"{slug}_Height.png.meta").write_text(_unity_tex_meta(g_h, is_normal=False, srgb=False, is_sprite=False), encoding="utf-8")
         (u_dir / f"{slug}_Roughness.png.meta").write_text(_unity_tex_meta(g_r, is_normal=False, srgb=False, is_sprite=False), encoding="utf-8")
 
@@ -1417,24 +1522,13 @@ def export_material_bundle(
             #pragma multi_compile USE_SHAPE_LIGHT_TYPE_2 __
             #pragma multi_compile USE_SHAPE_LIGHT_TYPE_3 __
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
-            #include "Packages/com.unity.render-pipelines.universal/Shaders/2D/Include/LightingUtility.hlsl"
+            #include "Packages/com.unity.render-pipelines.universal/Shaders/2D/Include/Core2D.hlsl"
             TEXTURE2D(_MainTex); SAMPLER(sampler_MainTex);
             TEXTURE2D(_MaskTex); SAMPLER(sampler_MaskTex);
+            TEXTURE2D(_NormalMap); SAMPLER(sampler_NormalMap);
             TEXTURE2D(_EmissiveTex); SAMPLER(sampler_EmissiveTex);
             half _EmissiveStrength;
             half4 _Color;
-            #if USE_SHAPE_LIGHT_TYPE_0
-            SHAPE_LIGHT(0)
-            #endif
-            #if USE_SHAPE_LIGHT_TYPE_1
-            SHAPE_LIGHT(1)
-            #endif
-            #if USE_SHAPE_LIGHT_TYPE_2
-            SHAPE_LIGHT(2)
-            #endif
-            #if USE_SHAPE_LIGHT_TYPE_3
-            SHAPE_LIGHT(3)
-            #endif
             struct Attributes {
                 float3 positionOS : POSITION;
                 float4 color : COLOR;
@@ -1464,6 +1558,10 @@ def export_material_bundle(
                 InitializeSurfaceData(mainTex.rgb, mainTex.a, maskTex, surfaceData);
                 InitializeInputData(i.uv, i.lightingUV, inputData);
                 half4 lit = CombinedShapeLightShared(surfaceData, inputData);
+                // Ambient lights lack a direction. Attenuate grazing facets using
+                // the camera-facing hemisphere, leaving the emissive core unlit.
+                half3 surfaceNormal = UnpackNormal(SAMPLE_TEXTURE2D(_NormalMap, sampler_NormalMap, i.uv));
+                lit.rgb *= lerp(0.5h, 1.0h, saturate(surfaceNormal.z));
                 lit.rgb += emTex.rgb * _EmissiveStrength * mainTex.a;
                 return lit;
             }
@@ -1499,9 +1597,10 @@ def export_material_bundle(
                 o.positionCS = TransformObjectToHClip(v.positionOS);
                 o.uv = v.uv;
                 o.color = v.color * _Color;
-                o.normalWS = -GetViewForwardDir();
-                o.tangentWS = TransformObjectToWorldDir(v.tangent.xyz);
-                o.bitangentWS = cross(o.normalWS, o.tangentWS) * v.tangent.w;
+                // Sprite meshes may omit tangents. The texture follows the local XY plane.
+                o.normalWS = TransformObjectToWorldDir(float3(0,0,-1));
+                o.tangentWS = TransformObjectToWorldDir(float3(1,0,0));
+                o.bitangentWS = TransformObjectToWorldDir(float3(0,1,0));
                 return o;
             }
             half4 NormalsRenderingFragment(Varyings i) : SV_Target {
@@ -1543,15 +1642,19 @@ def export_material_bundle(
                 f"  m_Name: {slug}_URP2D",
                 f"  m_Shader: {{fileID: 4800000, guid: {g_shader}, type: 3}}",
                 "  m_SavedProperties:",
+                "    serializedVersion: 3",
                 "    m_TexEnvs:",
                 "    - _MainTex:",
                 f"        m_Texture: {{fileID: 2800000, guid: {g_alb}, type: 3}}",
+                "        m_Scale: {x: 1, y: 1}",
                 "    - _NormalMap:",
                 f"        m_Texture: {{fileID: 2800000, guid: {g_norm}, type: 3}}",
+                "        m_Scale: {x: 1, y: 1}",
                 "    - _MaskTex:",
                 f"        m_Texture: {{fileID: 2800000, guid: {g_mask}, type: 3}}",
-                "    - _EmissiveTex:",
-                f"        m_Texture: {{fileID: 2800000, guid: {g_em}, type: 3}}",
+                "        m_Scale: {x: 1, y: 1}",
+                *(["    - _EmissiveTex:"] if has_emission else []),
+                *([f"        m_Texture: {{fileID: 2800000, guid: {g_em}, type: 3}}", "        m_Scale: {x: 1, y: 1}"] if has_emission else []),
                 "    m_Floats:",
                 "    - _EmissiveStrength: 1.35",
                 "",
@@ -1574,7 +1677,8 @@ public static class SetupURP2DMaterial_{pascal}
         string baseDir = "Assets/GameAssetStudio/Materials/{slug}";
         AssetDatabase.ImportAsset(baseDir + "/{slug}_Normal.png", ImportAssetOptions.ForceUpdate);
         AssetDatabase.ImportAsset(baseDir + "/{slug}_Mask.png", ImportAssetOptions.ForceUpdate);
-        AssetDatabase.ImportAsset(baseDir + "/{slug}_Emissive.png", ImportAssetOptions.ForceUpdate);
+        if (System.IO.File.Exists(baseDir + "/{slug}_Emissive.png"))
+            AssetDatabase.ImportAsset(baseDir + "/{slug}_Emissive.png", ImportAssetOptions.ForceUpdate);
         AssetDatabase.ImportAsset(baseDir + "/{slug}.png", ImportAssetOptions.ForceUpdate);
         var go = new GameObject("{slug}_Lit", typeof(SpriteRenderer));
         var sr = go.GetComponent<SpriteRenderer>();
@@ -1598,8 +1702,8 @@ public static class SetupURP2DMaterial_{pascal}
             f"unity/Assets/GameAssetStudio/Materials/{slug}/{slug}_Normal.png.meta",
             f"unity/Assets/GameAssetStudio/Materials/{slug}/{slug}_Mask.png",
             f"unity/Assets/GameAssetStudio/Materials/{slug}/{slug}_Mask.png.meta",
-            f"unity/Assets/GameAssetStudio/Materials/{slug}/{slug}_Emissive.png",
-            f"unity/Assets/GameAssetStudio/Materials/{slug}/{slug}_Emissive.png.meta",
+            *([f"unity/Assets/GameAssetStudio/Materials/{slug}/{slug}_Emissive.png"] if has_emission else []),
+            *([f"unity/Assets/GameAssetStudio/Materials/{slug}/{slug}_Emissive.png.meta"] if has_emission else []),
             f"unity/Assets/GameAssetStudio/Materials/{slug}/{slug}_Height.png",
             f"unity/Assets/GameAssetStudio/Materials/{slug}/{slug}_Height.png.meta",
             f"unity/Assets/GameAssetStudio/Materials/{slug}/{slug}_Roughness.png",
@@ -1620,7 +1724,9 @@ public static class SetupURP2DMaterial_{pascal}
         )
         engine_files.extend(s for s in import_sidecars if s not in engine_files)
 
+    from studio_runtime import model_ledger
     manifest = {
+        "model_ledger": model_ledger.derived("material", ctx, roots.get("jobs_root", packs_root.parent / "studio_jobs"), [ctx["item_id"]]),
         "schema_version": 1,
         "pack_id": pack_id,
         "target_engine": engine,
@@ -1632,7 +1738,7 @@ public static class SetupURP2DMaterial_{pascal}
             "albedo": f"textures/{slug}.png",
             "normal": f"textures/{slug}_normal.png",
             "height": f"textures/{slug}_height.png",
-            "emissive": f"textures/{slug}_emissive.png",
+            **({"emissive": f"textures/{slug}_emissive.png"} if has_emission else {}),
             "roughness": f"textures/{slug}_roughness.png",
             "specular": f"textures/{slug}_specular.png",
         },

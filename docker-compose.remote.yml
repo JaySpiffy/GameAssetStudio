@@ -6,9 +6,7 @@ services:
   studio-ui:
     build:
       context: .
-      dockerfile: Dockerfile
-      args:
-        INSTALL_SAGEATTN2: "0"
+      dockerfile: Dockerfile.remote
     container_name: game-asset-studio-ui
     restart: unless-stopped
     ports:

@@ -1170,3 +1170,29 @@ def update_vfx_kit_recommendation(
         "updated_at": _now_iso(),
     }
     return save_vfx_kit_raw(vfx_root, existing)
+
+
+def fail_batch(root, specs, error):
+    """Settle every unfinished child, including when the worker died."""
+    for spec in specs:
+        kit = get_vfx_kit(root, spec["kit_id"])
+        if kit and kit.get("status") in {"queued", "running", "generating"}:
+            kit.update(status="failed", error=str(error), retry_settings={
+                k: spec[k] for k in ("seed", "tier", "generation_mode") if k in spec
+            })
+            save_vfx_kit_raw(root, kit)
+
+
+def retry_specs(root, requests, project_id):
+    """Validate the entire selection before touching a child."""
+    selected = {}
+    for entry in requests:
+        kid = entry.get("kitId") or entry.get("kit_id")
+        kit = get_vfx_kit(root, kid) if kid else None
+        if not kit or (kit.get("project_id") or "") != (project_id or "") or kid in selected:
+            raise ValueError("Retry requires unique kit IDs in the selected project")
+        if kit.get("status") == "failed":
+            selected[kid] = kit
+    if not selected:
+        raise ValueError("No failed kits selected")
+    return selected

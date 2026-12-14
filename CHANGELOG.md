@@ -1,4 +1,4 @@
-# Community 1.3.0 Preview
+# Community 1.3.1 Beta
 
 Wan 2.2 remains the default. MiniMax H3 is experimental and opt-in. Read the [MiniMax H3 Community License and Acceptable Use Policy (Exhibit A)](https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE). Users in the UK, EU, US and South Korea need their own authorisation from MiniMax.
 
@@ -13,9 +13,15 @@ Game Asset Studio is now Spiffy Asset Studio. Existing model storage and integra
 - Automatic face crops can miss unusual anatomy. Use a manual focus point for close review.
 - Some feet still slide or change height. Review loops on both light and dark backgrounds.
 
-## Changes
+## Changes in 1.3.1
 
-- Added 32 and 48 target frames to Animation, a live sheet estimate and a warning above 4096 px. The default stays at 16.
+- Fixed palette injection, missing World Kit files, atlas checks and animation timing.
+- Preserved clip names and editor profiles. Added movement warnings for identical poses.
+- Verified model SHA-256 digests, protected other Studio installations and raised the Lite cutout memory limit.
+
+## Changes in 1.3.0
+
+- Added 32 and 48 target frames to Animation, a live sheet estimate and a warning above 2048 px. The default stays at 16.
 - Checked embedded MiniMax H3 nodes in custom workflows, including wrapped JSON, and rechecked terms in single and batch workers before submission.
 - Added local H3 confirmation for dashboard, API and MCP generation, and Docker memory advice.
 - Added a guided Windows setup with PC checks, model selection and desktop shortcuts.

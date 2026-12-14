@@ -93,8 +93,8 @@ Source: `studio_runtime/style_guide.py`
 
 ## 6. Host Godot 4.6.3 Verification & Export Commands
 
-- **Godot Console Binary:** `C:\Godot_v4.6.3-stable_win64_console.exe`
+- **Godot 4.6.3 console command on PATH:** `godot`
 - **Windows Export Templates (`4.6.3.stable`):** `%APPDATA%\Godot\export_templates\4.6.3.stable`
-- **Headless Tests:** `C:\Godot_v4.6.3-stable_win64_console.exe --headless --path <GAME_DIR> --script res://tests/<test_script>.gd`
-- **Live OpenGL 3 Screenshots (`1280×720`):** `C:\Godot_v4.6.3-stable_win64_console.exe --rendering-driver opengl3 --path <GAME_DIR> ...`
-- **Windows `.exe` Export:** `C:\Godot_v4.6.3-stable_win64_console.exe --headless --path <GAME_DIR> --export-release "Windows Desktop" _exports/<GameName>.exe`
+- **Headless Tests:** `godot --headless --path <GAME_DIR> --script res://tests/<test_script>.gd`
+- **Live OpenGL 3 Screenshots (`1280×720`):** `godot --rendering-driver opengl3 --path <GAME_DIR> ...`
+- **Windows `.exe` Export:** `godot --headless --path <GAME_DIR> --export-release "Windows Desktop" _exports/<GameName>.exe`

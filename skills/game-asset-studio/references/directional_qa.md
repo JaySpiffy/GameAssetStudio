@@ -1,5 +1,14 @@
 # Directional character review
 
+## Keyframe sprites and local repairs
+
+Choose Keyframe Sprite Mode in Animation Studio or Directional Character for a short, discrete clip. Use a transparent full-body anchor. Set the body to humanoid, quadruped or multi-legged walker. Inspect every pose for direction, limb count, silhouette and ground contact. Neither engine guarantees a usable take.
+
+- For `animate_sprite`, use `animation_mode="keyframe_sprites"`, `key_action="tap"`, `target_frames=4`, `cell_size=512` and the source job and file. Four poses share one 2×2 Qwen edit. Five or six use consecutive edits with the anchor and preceding pose. This requires Qwen Image Edit 2511, its depth control patch and BiRefNet.
+- For directional generation set `anim_mode="keyframe_sprites"` and request four or six frames. For fluid video with a returning pose use `motion_control="fun_control"`. A distinct end image needs endpoint conditioning instead.
+- To change one key pose, use `animate_sprite` with `operation="reroll"`, `source_job_id`, `source_file="clip_sheet.png"`, the same `project_id`, `start_frame=1` and a new seed. This edits the second cell in a new job. Keep the original anchor available.
+- For a video span, inspect the two neighbours first. Use `operation="span"`, `start_frame=2`, `end_frame=4` to replace cells 2 through 4 between 1 and 5. MCP indices start at zero. UI labels start at one. Only loops can wrap to the opposite neighbour. Source files stay intact. Review the new take before export.
+
 Discover the installed 2/4/8-direction tool schema before use. `gpu_wan` requests
 generated motion; the compatible `fast_procedural` default makes whole-sprite
 preview motion. It is not articulated locomotion. Offline generation can also

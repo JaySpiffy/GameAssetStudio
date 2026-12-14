@@ -2,10 +2,9 @@
 
 Zero-dependency standard **Model Context Protocol (MCP)** stdio server bridging coding agents (Google Antigravity, OpenAI Codex, Claude Code, Cursor) to the local Spiffy Asset Studio (formerly Game Asset Studio) backend (`http://127.0.0.1:8190`).
 
-## Community 1.3.0 profiles
+## Community 1.3.1 profiles
 
-Full mode remains the default and retains all 126 existing tools, plus
-`run_readiness_diagnostics`. Use `python studio_mcp/server.py --profile slim`
+Full mode remains the default with 127 tools. Slim saves context but adds a discovery step for less common tools. Use `python studio_mcp/server.py --profile slim`
 or `GAME_ASSET_STUDIO_MCP_PROFILE=slim` for 22 initially advertised tools.
 The explicit CLI option takes precedence. No client configuration is migrated automatically.
 
@@ -75,7 +74,16 @@ args = ["/path/to/GameAssetStudio/studio_mcp/server.py"]
 GAME_ASSET_STUDIO_URL = "http://127.0.0.1:8190"
 ```
 
-### Option B — Inside Docker (`game-asset-studio-ui`)
+### Option B — Inside Docker
+
+Wizard installations name the UI container `<project>-ui`. Locate your installation first.
+
+```powershell
+docker ps --filter "label=com.docker.compose.service=studio-ui" --format "{{.Names}}  {{.Ports}}"
+```
+
+Match the port to your dashboard. Replace `game-asset-studio-ui` in the example
+with that container name. For slim mode append `"--profile", "slim"` after the script path.
 ```json
 {
   "mcpServers": {
@@ -139,6 +147,29 @@ GAME_ASSET_STUDIO_URL = "http://127.0.0.1:8190"
 | `list_project_snapshots` | List saved snapshots for a project |
 | `restore_project_snapshot` | Restore a project workspace from a saved snapshot |
 | `delete_project_snapshot` | Delete a saved project snapshot |
+
+### Keyframe sprites and local repairs
+
+Choose Keyframe Sprite Mode in Animation Studio or Directional Character for a short, discrete clip. Use a transparent full-body anchor. Set the body to humanoid, quadruped or multi-legged walker. Inspect every pose for direction, limb count, silhouette and ground contact. Neither engine guarantees a usable take.
+
+- For `animate_sprite`, use `animation_mode="keyframe_sprites"`, `key_action="tap"`, `target_frames=4`, `cell_size=512` and the source job and file. Four poses share one 2×2 Qwen edit. Five or six use consecutive edits with the anchor and preceding pose. This requires Qwen Image Edit 2511, its depth control patch and BiRefNet.
+- For directional generation set `anim_mode="keyframe_sprites"` and request four or six frames. For fluid video with a returning pose use `motion_control="fun_control"`. A distinct end image needs endpoint conditioning instead.
+- To change one key pose, use `animate_sprite` with `operation="reroll"`, `source_job_id`, `source_file="clip_sheet.png"`, the same `project_id`, `start_frame=1` and a new seed. This edits the second cell in a new job. Keep the original anchor available.
+- For a video span, inspect the two neighbours first. Use `operation="span"`, `start_frame=2`, `end_frame=4` to replace cells 2 through 4 between 1 and 5. MCP indices start at zero. UI labels start at one. Only loops can wrap to the opposite neighbour. Source files stay intact. Review the new take before export.
+
+## Animation quality presets
+
+In Animation Studio or Directional Character, select Wan 2.2 and click a preset. The buttons fill the settings without starting a render. You can still edit individual values. High Detail 2D uses more time and VRAM.
+
+| Preset | Use | `quality_tier` | Render | `cell_size` | `target_frames` | `pixel_art_grid` |
+| --- | --- | --- | --- | ---: | ---: | ---: |
+| Fast Preview | Quick motion tests | `fast480` | 480 px, 4 steps | 256 | 8 | 0 |
+| High Detail 2D | Hand-painted or HD-2D sprites | `high20` | 640 px, 20 steps | 512 | 12 | 0 |
+| Retro Pixel (64px) | Chunky 64px retro pixel-art | `fast480` | 480 px, 4 steps | 256 | 8 | 64 |
+
+For `animate_sprite` and `batch_animate_sprites`, pass the four fields in the table. The separate `preset` field still selects the action. Existing `lightning4` and `pixel_high` calls retain their 512 px resolution.
+
+For `generate_directional_character` and `batch_directional_characters`, use `anim_mode="gpu_wan"` and replace `pixel_art_grid` with `pixel_crisp=false` for Fast Preview or High Detail 2D, or `true` for Retro Pixel. The turnaround `tier` stays separate. Omit `quality_tier` and `target_frames` to retain the previous directional behaviour.
 
 ### Characters, Sprite Animations & 4/8-Dir Studio (15)
 | Tool | Purpose |

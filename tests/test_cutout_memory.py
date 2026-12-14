@@ -87,3 +87,22 @@ def test_cpu_fallback_respects_container_limit(tmp_path):
     for limit in (str(12 * gib), "max"):
         (tmp_path / "memory.max").write_text(limit)
         bc._check_cpu_headroom(tmp_path)
+
+
+def test_clean_read_cache_after_model_hashes(tmp_path):
+    """Both LRU lists can contain reclaimable file pages after hashing."""
+    gib = 1024**3
+    (tmp_path / "memory.max").write_text(str(10 * gib))
+    (tmp_path / "memory.current").write_text(str(4 * gib))
+    clean = f"file {3*gib}\ninactive_file {gib//2}\nactive_file {5*gib//2}\n"
+    stat = tmp_path / "memory.stat"
+    stat.write_text(clean)
+    bc._check_cpu_headroom(tmp_path)
+    for field in ("shmem", "file_mapped", "file_dirty", "file_writeback"):
+        stat.write_text(clean + f"{field} {2*gib}\n")
+        with pytest.raises(RuntimeError, match="container RAM"):
+            bc._check_cpu_headroom(tmp_path)
+    stat.write_text(clean)
+    (tmp_path / "memory.current").write_text(str(6 * gib))
+    with pytest.raises(RuntimeError, match="container RAM"):
+        bc._check_cpu_headroom(tmp_path)

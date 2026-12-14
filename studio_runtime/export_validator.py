@@ -34,7 +34,7 @@ _LOAD_STEPS_RE = re.compile(r'load_steps=(\d+)')
 _GUID_RE = re.compile(r'^\s*guid:\s*([0-9a-f]{32})\s*$', re.MULTILINE)
 _SEC_GUID_RE = re.compile(r'guid:\s*([0-9a-f]{32})')
 _MAT_SHADER_GUID_RE = re.compile(r'^\s*m_Shader:\s*\{[^}]*?\bguid:\s*([0-9a-f]{32})\b', re.MULTILINE)
-_META_SEC_LINE_RE = re.compile(r'secondarySpriteTextures:')
+_META_SEC_LINE_RE = re.compile(r'secondary(?:Sprite)?Textures:')
 _UNITY_RECT_RE = re.compile(
     r'rect:\s*\{\s*x:\s*(-?\d+(?:\.\d+)?)\s*,\s*y:\s*(-?\d+(?:\.\d+)?)\s*,\s*width:\s*(-?\d+(?:\.\d+)?)\s*,\s*height:\s*(-?\d+(?:\.\d+)?)\s*\}'
 )
@@ -55,6 +55,7 @@ _GODOT_NODE_PARENT_RE = re.compile(r'\bparent="([^"]+)"')
 _GODOT_SPEC_REF_RE = re.compile(r'specular_texture\s*=\s*ExtResource\("([^"]+)"\)')
 _LINEAR_META_SUFFIXES = ("_normal.png.meta", "_mask.png.meta", "_height.png.meta", "_roughness.png.meta")
 _BUILTIN_UNITY_SHADER_GUIDS = frozenset({
+    "0406db5a14f94604a8c57ccfbc9f3b46",  # URP 17 Particles/Unlit, supplied by the package
     "933532a4fcc9baf4fa0491de14d08ed7",  # URP Lit / package shader (com.unity.render-pipelines.universal)
 })
 
@@ -63,6 +64,51 @@ def _resolve_rel(base_file: str, rel_ref: str) -> str:
     clean_ref = str(rel_ref or "").strip().replace("\\", "/")
     base_dir = posixpath.dirname(base_file.replace("\\", "/"))
     return posixpath.normpath(posixpath.join(base_dir, clean_ref))
+
+
+def _provenance(zf):
+    """Check recorded evidence independently from the engine resource graph."""
+    issues, conflicts, count = [], [], 0
+    for name in zf.namelist():
+        if "/" in name or not name.endswith("_manifest.json"):
+            continue
+        try:
+            manifest = json.loads(zf.read(name))
+        except (ValueError, OSError):
+            continue
+        if not isinstance(manifest, dict):
+            continue
+        rows = [manifest] if "model_ledger" in manifest else [
+            item for section in ("sprites", "animations", "stills")
+            for item in (manifest.get(section) or []) if isinstance(item, dict)]
+        for row in rows:
+            ledger = row.get("model_ledger") or {}
+            if not isinstance(ledger, dict):
+                issues.append(name + ": unreadable ledger")
+                continue
+            if ledger.get("missing_receipts") or ledger.get("history_incomplete"):
+                issues.append(name + ": missing parent receipts or edit history")
+            if not isinstance(ledger.get("models"), list):
+                issues.append(name + ": missing or invalid model list")
+                continue
+            if not ledger.get("models"):
+                issues.append(name + ": no model records")
+            for model in ledger.get("models") or []:
+                if not isinstance(model, dict):
+                    issues.append(name + ": invalid model record")
+                    continue
+                count += 1
+                file = str(model.get("file") or "unnamed model")
+                actual, expected = model.get("sha256"), model.get("catalog_sha256")
+                if model.get("verification") in ("mismatch", "unstable") or (actual and expected and actual != expected):
+                    conflicts.append(f"{name}: {file} SHA-256 conflict ({actual} vs {expected})")
+                elif not (isinstance(actual, str) and re.fullmatch("[0-9a-fA-F]{64}", actual) and expected
+                          and model.get("declared_license") and model.get("verification") == "matched"):
+                    issues.append(name + ": incomplete verification for " + file)
+    if not count:
+        issues.append("No model hashes to verify. Check the source or procedural attestation.")
+    return dict(status="conflict" if conflicts else "review" if issues else "matched",
+                records=count, warnings=sorted(set(issues)), errors=sorted(set(conflicts)))
 
 
 def validate_export_pack(zip_path: Path) -> dict[str, Any]:
@@ -121,6 +167,59 @@ def validate_export_pack(zip_path: Path) -> dict[str, Any]:
                     anim_jsons_by_zip_path[fname] = doc
             except Exception as exc:
                 errors.append(f"Invalid JSON `{fname}`: {exc}")
+
+        def validate_cells(sheet, cells, expected=None):
+            if sheet not in png_sizes:
+                errors.append(f"{sheet}: missing or unreadable atlas")
+                return
+            with Image.open(io.BytesIO(zf.read(sheet))) as im:
+                if expected and im.size != expected:
+                    errors.append(f"{sheet}: wrong atlas size {im.size}, expected {expected}")
+                    return
+                alpha = im.convert("RGBA").getchannel("A")
+                for index, (x, y, w, h) in enumerate(cells):
+                    if min(x, y) < 0 or min(w, h) <= 0 or x+w > im.width or y+h > im.height:
+                        errors.append(f"{sheet}: cell {index} outside atlas")
+                    elif not alpha.crop((x, y, x+w, y+h)).getbbox():
+                        errors.append(f"{sheet}: empty cell {index}")
+
+        for src, doc in anim_jsons_by_zip_path.items():
+            sheet = src[:-len("_animation.json")] + "_sheet.png"
+            try:
+                if sheet not in png_sizes and doc.get("spriteSheet"):
+                    sheet = _resolve_rel(src, doc["spriteSheet"])
+                frames = doc["frames"]
+                if not frames or int(doc.get("frameCount", len(frames))) != len(frames):
+                    errors.append(f"{sheet}: missing animation cells")
+                dims = None
+                if doc.get("trimmedAtlas"):
+                    dims = int(doc["atlasWidth"]), int(doc["atlasHeight"])
+                elif doc.get("cellWidth") and doc.get("cellHeight"):
+                    cw, ch = int(doc["cellWidth"]), int(doc["cellHeight"])
+                    if any((int(fr["w"]), int(fr["h"])) != (cw, ch) for fr in frames):
+                        errors.append(f"{sheet}: wrong animation cell size")
+                    if doc.get("columns") and doc.get("rows"):
+                        dims = cw * int(doc["columns"]), ch * int(doc["rows"])
+                validate_cells(sheet, [tuple(int(fr[k]) for k in ("x", "y", "w", "h")) for fr in frames], dims)
+            except (TypeError, KeyError, ValueError, AttributeError):
+                errors.append(f"{src}: invalid cell metadata")
+
+        for doc in manifests:
+            if "tile_size" not in doc or "autotile_bitmask_map" not in doc:
+                continue
+            try:
+                tile = int(doc["tile_size"])
+                for label, cols, rows, count, height in (
+                    ("atlas_autotile", 4, 4, 16, tile), ("atlas_blob", 8, 6, 47, tile),
+                    ("atlas_iso", 4, 4, 16, max(16, tile // 2)),
+                ):
+                    sheet = f"textures/tiles/{label}.png"
+                    if sheet in png_sizes or doc.get(label[6:] + "_atlas_file") or any(
+                            c.get("id") == label for c in doc.get("components", [])):
+                        cells = [(i % cols * tile, i // cols * height, tile, height) for i in range(count)]
+                        validate_cells(sheet, cells, (tile * cols, height * rows))
+            except (TypeError, ValueError, AttributeError):
+                errors.append("Invalid world atlas cell metadata")
 
         # Determine Godot res_root prefixes declared in manifests so res:// links resolve cleanly
         res_roots: list[str] = []
@@ -318,6 +417,17 @@ def validate_export_pack(zip_path: Path) -> dict[str, Any]:
                         warnings.append(f"{fname}: TileMapLayer missing binary `tile_map_data`")
 
                 if fname.endswith(".tscn") and blk.startswith("[node "):
+                    if 'type="AnimatedSprite2D"' in blk:
+                        ref = re.search(r'sprite_frames\s*=\s*ExtResource\("([^"]+)"\)', blk)
+                        target = _resolve_res_zip_target(ext_path_by_id.get(ref[1], "")) if ref else None
+                        if target:
+                            data = zf.read(target).decode("utf8", errors="replace")
+                            keys = set(re.findall(r'"name"\s*:\s*&?"([^"]+)"', data))
+                            for prop, key in re.findall(r'(?m)^(animation|autoplay)\s*=\s*&?"([^"]+)"', blk):
+                                if key not in keys:
+                                    errors.append(f"{fname}: {prop} '{key}' missing from {target}")
+                                else:
+                                    checks_passed += 1
                     nm = _GODOT_NODE_NAME_RE.search(blk)
                     if nm:
                         nname = nm.group(1)
@@ -382,6 +492,12 @@ def validate_export_pack(zip_path: Path) -> dict[str, Any]:
                             break
                         exp_fr_s = tres_dur_w / tres_speed
                         src_fr_s = export_formats.resolve_frame_duration_ms(src_fr, src_fps, src_tr) / 1000.0
+                        # Integer millisecond metadata rounds half frames (16 fps = 62.5 ms).
+                        # Recover the exact relative duration only within that rounding interval.
+                        if src_fr.get("duration") is not None and abs(src_fr_s * 1000 - round(src_fr_s * 1000)) < 1e-8:
+                            exact = export_formats.resolve_godot_frame_duration(src_fr, src_fps, src_tr) / src_fps
+                            if abs(exact - src_fr_s) <= 0.000500001:
+                                src_fr_s = exact
                         exp_total_s += exp_fr_s
                         src_total_s += src_fr_s
                         if abs(exp_fr_s - src_fr_s) > 0.002 or abs(exp_total_s - src_total_s) > 0.005:
@@ -442,11 +558,12 @@ def validate_export_pack(zip_path: Path) -> dict[str, Any]:
             if _META_SEC_LINE_RE.search(txt):
                 in_sec = False
                 for line in txt.splitlines():
-                    if line.strip().startswith("secondarySpriteTextures:"):
+                    if _META_SEC_LINE_RE.match(line.lstrip()):
+                        indent = len(line) - len(line.lstrip())
                         in_sec = True
                         continue
                     if in_sec:
-                        if line.startswith("  ") and not line.startswith("  - ") and ":" in line and "texture:" not in line:
+                        if len(line)-len(line.lstrip()) <= indent and not line.lstrip().startswith("- ") and ":" in line:
                             in_sec = False
                             continue
                         sm = _SEC_GUID_RE.search(line)
@@ -563,10 +680,18 @@ def validate_export_pack(zip_path: Path) -> dict[str, Any]:
 
         if not detected:
             detected.add("generic")
+        provenance = _provenance(zf)
+
+    engine_valid = not errors
+    errors.extend(provenance["errors"])
+    warnings.extend(provenance["warnings"])
 
     return {
         "ok": True,
         "valid": len(errors) == 0,
+        "engine_valid": engine_valid,
+        "provenance": provenance,
+        "release_ready": engine_valid and provenance["status"] == "matched",
         "pack_name": zip_path.name,
         "detected_engines": sorted(detected),
         "checks_passed": checks_passed,

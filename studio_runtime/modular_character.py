@@ -1351,7 +1351,7 @@ def create_modular_character(
             idx += 1
         cdir = safe_mod_char_dir(mod_root, cid)
 
-    csz = max(64, min(384, int(cell_size)))
+    csz = max(64, min(512, int(cell_size)))
     arch = str(rig.get("archetype") or "humanoid")
     starter_parts, starter_loadouts = generate_starter_parts(rig, palette=palette)
     slot_defs = DEFAULT_SLOTS_BY_ARCHETYPE.get(arch, DEFAULT_SLOTS_BY_ARCHETYPE["humanoid"])

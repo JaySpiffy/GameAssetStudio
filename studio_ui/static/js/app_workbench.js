@@ -2087,6 +2087,7 @@ function renderWbLightCanvas() {
   const ambInt = Number(document.getElementById("wbAmbientInt").value || 0.26);
   const specStr = Number(document.getElementById("wbSpecularStr").value || 0.55);
   const emStr = Number(document.getElementById("wbEmissiveStr").value || 1.35);
+  const highlight = document.getElementById("wbEmissionMask").checked;
   const useRim = document.getElementById("wbLightRimChk").checked;
   const invertY = Boolean(state.wbMat.meta && state.wbMat.meta.params && state.wbMat.meta.params.invert_y);
   const lx = prepLights[0].x, ly = prepLights[0].y;
@@ -2100,6 +2101,10 @@ function renderWbLightCanvas() {
       const a = alb[i + 3];
       if (a < 6) {
         dst[i] = 9; dst[i + 1] = 13; dst[i + 2] = 20; dst[i + 3] = 255;
+        continue;
+      }
+      if (highlight && em && (em[i] || em[i+1] || em[i+2])) {
+        dst[i] = 255; dst[i+1] = 35; dst[i+2] = 155; dst[i+3] = 255;
         continue;
       }
       const gx = (px + 0.5) * invSz;
@@ -2352,6 +2357,7 @@ if (_lRemBtn) {
     renderWbLightCanvas();
   };
 }
+document.getElementById("wbEmissionMask").onchange = () => renderWbLightCanvas();
 document.getElementById("wbLightRimChk").onchange = () => renderWbLightCanvas();
 function startWbOrbitLoop() {
   if (!state.wbMat.light.orbit || state.wbMat.orbitHandle || document.hidden || state.activeView !== "workbench") return;

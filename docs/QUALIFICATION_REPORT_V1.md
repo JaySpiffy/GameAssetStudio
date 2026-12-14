@@ -104,7 +104,7 @@ cd .
 python -m pytest -v
 
 # 2. Headless Godot 4.7.2 pack import & playback verification (after extracting exported ZIPs)
-$godot = 'E:\SovereignReachTools\Godot\4.7.2-dotnet\Godot_v4.7.2-stable_mono_win64\Godot_v4.7.2-stable_mono_win64_console.exe'
+$godot = (Get-Command godot -ErrorAction Stop).Source  # Put Godot 4.7.2 on PATH
 & $godot --headless --path <godot_project_dir> --import --quit
 & $godot --headless --path <godot_project_dir> --script res://verify_pack.gd
 ```

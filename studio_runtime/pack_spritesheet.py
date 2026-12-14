@@ -532,6 +532,47 @@ def _steady_walk_floor(cells, grid, loop):
     return result, shifts
 
 
+def gif_delays(durations_ms):
+    ticks = np.rint(np.cumsum([0, *durations_ms]) / 10).astype(int)
+    return [max(10, int(t) * 10) for t in np.diff(ticks)]
+
+
+def contact_samples(files, count, contact, peak=None):
+    """Keep the actual join frame, even when two unequal beats are resampled."""
+    if not (0 < contact < count - 1 and len(files) >= 3):
+        raise ValueError("Contact must be an interior frame")
+    peak = len(files) // 2 if peak is None else peak
+    indices = np.r_[np.linspace(0, peak, contact + 1), np.linspace(peak, len(files)-1, count-contact)[1:]]
+    return [files[int(round(i))] for i in indices]
+
+
+def pin_planted_feet(cells):
+    """Stabilize small floor drift only. Large changes may be steps or occlusions."""
+    def point(cell):
+        alpha = np.asarray(cell.convert("RGBA"))[:, :, 3] > 128
+        ys, xs = np.nonzero(alpha)
+        if not len(ys):
+            return None
+        bottom = ys.max()
+        band = xs[ys >= bottom - max(1, cell.height // 50)]
+        return int(np.median(band)), int(bottom)
+    origin = point(cells[0])
+    result, shifts = [], []
+    for cell in cells:
+        pos = point(cell)
+        dx, dy = (origin[0]-pos[0], origin[1]-pos[1]) if pos and origin else (0, 0)
+        if abs(dx) > cell.width * .045 or abs(dy) > cell.height * .04:
+            dx = dy = 0
+        box = cell.getbbox()
+        if box and (box[0]+dx < 0 or box[1]+dy < 0 or box[2]+dx > cell.width or box[3]+dy > cell.height):
+            dx = dy = 0
+        canvas = Image.new("RGBA", cell.size)
+        canvas.paste(cell, (dx, dy))
+        result.append(canvas)
+        shifts.append([dx, dy])
+    return result, shifts
+
+
 def pack_animation(
     frames_dir: Path,
     out_dir: Path,
@@ -563,6 +604,8 @@ def pack_animation(
     atlas_padding: int = 2,
     power_of_two: bool = False,
     clean_stray_islands: str | bool = "auto",
+    contact_frame: int | None = None,
+    planted_feet: bool = False,
     closed_walk_chain: bool = False,
     action: str = "",
     body_type: str = "",
@@ -582,7 +625,9 @@ def pack_animation(
         ) if (trim_static and not pingpong) else list(raw_files)
 
         fold_recovery = False
-        if pingpong:
+        if contact_frame is not None and not pingpong and len(raw_files) >= 3:
+            unique_files = contact_samples(raw_files, target_frames, contact_frame)
+        elif pingpong:
             # Select k unique forward frames spanning 0..peak so forward + reverse == target_frames
             k_forward = max(2, (target_frames // 2) + 1)
             unique_files = select_evenly(work_files, k_forward)
@@ -921,6 +966,9 @@ def pack_animation(
         if total_pixels_removed > 0:
             raw_cell_frames = _close_cyclic_loop_seam(raw_cell_frames, blend_frames=2, pixel_art_grid=pixel_art_grid)
 
+    foot_shifts = []
+    if planted_feet and anchor == "bottom-center" and not pixel_art_grid and cell_frames:
+        cell_frames, foot_shifts = pin_planted_feet(cell_frames)
     floor_shifts = []
     if (action in ("walk", "walk_cycle") and body_type in ("humanoid", "quadruped", "multi_legged")
             and anchor == "bottom-center" and use_canonical and fixed_foot_y is None
@@ -931,7 +979,7 @@ def pack_animation(
     cols = max(1, min(cols, n_frames))
     rows = math.ceil(n_frames / cols)
 
-    duration_ms = max(20, int(round(1000.0 / max(1, fps))))
+    duration_ms = 1000.0 / max(1, fps)
     frame_entries: list[dict] = []
     durations_per_frame: list[int] = []
     atlas_pack_info: dict | None = None
@@ -959,11 +1007,11 @@ def pack_animation(
         for idx, packed_fr in enumerate(pack_info["frames"]):
             mult = float(frame_durations[idx]) if (frame_durations and idx < len(frame_durations)) else 1.0
             mult = max(0.25, min(4.0, mult))
-            fr_ms = max(20, int(round(duration_ms * mult)))
+            fr_ms = duration_ms * mult
             durations_per_frame.append(fr_ms)
             entry = dict(packed_fr)
             if frame_durations is not None:
-                entry["duration"] = round(mult, 3)
+                entry["duration"] = mult
                 entry["duration_ms"] = fr_ms
             frame_entries.append(entry)
     else:
@@ -975,11 +1023,11 @@ def pack_animation(
             sheet.alpha_composite(cell, (x, y))
             mult = float(frame_durations[idx]) if (frame_durations and idx < len(frame_durations)) else 1.0
             mult = max(0.25, min(4.0, mult))
-            fr_ms = max(20, int(round(duration_ms * mult)))
+            fr_ms = duration_ms * mult
             durations_per_frame.append(fr_ms)
             entry = {"index": idx, "x": x, "y": y, "w": cell_size, "h": cell_size}
             if frame_durations is not None:
-                entry["duration"] = round(mult, 3)
+                entry["duration"] = mult
                 entry["duration_ms"] = fr_ms
             frame_entries.append(entry)
 
@@ -1016,7 +1064,8 @@ def pack_animation(
             comp = chk_bg.copy()
             comp.alpha_composite(cell)
             gif_frames.append(comp.convert("P", palette=Image.Palette.ADAPTIVE, colors=256))
-        gif_dur: int | list[int] = durations_per_frame if frame_durations is not None else duration_ms
+        # GIF delays are centiseconds. Quantize cumulative times to avoid drift.
+        gif_dur = gif_delays(durations_per_frame)
         gif_frames[0].save(
             gif_path,
             save_all=True,
@@ -1063,6 +1112,8 @@ def pack_animation(
         "uniqueFramesProcessed": len(unique_cells),
         "rawFramesAvailable": len(raw_files),
         "sourceFrameIndices": cell_source_indices,
+        **({"contactFrame": contact_frame} if contact_frame is not None else {}),
+        **({"plantedFootOffsets": foot_shifts} if foot_shifts else {}),
         "pingpong": pingpong,
         "returnToStart": fold_recovery,
         "trimStatic": trim_static,

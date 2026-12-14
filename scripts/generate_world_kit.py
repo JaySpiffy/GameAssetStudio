@@ -81,7 +81,7 @@ def _is_wall_elevation_prompt(prompt: str) -> bool:
 def _expand_world_only_aliases(only: list[str] | None, kit: dict[str, Any] | None = None) -> set[str]:
     comp_ids = {str(c.get("id") or "").strip() for c in (kit or {}).get("components", []) if str(c.get("id") or "").strip()}
     out: set[str] = set()
-    for raw in only or []:
+    for raw in world_kit.resolve_world_filters(only or [], (kit or {}).get("components", [])):
         tok = str(raw or "").strip()
         if not tok:
             continue
@@ -102,6 +102,10 @@ def _tile_prompt_pair(
     *,
     px_hint: str = "",
 ) -> tuple[str, str]:
+    if re.search(r"(?i)\b(water|ripples?|pool)\b", terrain_prompt) and not re.search(
+            r"(?i)\b(beach|shoreline|shore|riverbank|coast)\b", terrain_prompt):
+        return (px_hint + "full-bleed seamless liquid texture, only continuous open water to all four edges, uniform depth",
+                base_neg + ", shoreline, bank, rocks, moss, ledge, shelf, land, frame, stones, plants, horizon")
     if _is_wall_elevation_prompt(terrain_prompt):
         wall_prefix = (
             f"{px_hint}straight-on 90-degree front orthographic interior wall elevation tileable horizontally "
@@ -245,7 +249,7 @@ def run_generation(
     if not only_set or "tile_primary" in only_set or "atlas_autotile" in only_set:
         p_pref, p_neg_base = _tile_prompt_pair(t_p_prefix, kit["primary_terrain_prompt"], t_neg, px_hint=px_hint)
         tp_p, tp_n = style_guide.inject_style_into_prompt(
-            f"{p_pref}, {kit['primary_terrain_prompt']}",
+            f"{p_pref}, {style_guide.surface_brief(kit['primary_terrain_prompt'], perspective=raw_persp)}",
             p_neg_base,
             d_tile,
             using_style_refs=False,
@@ -266,7 +270,7 @@ def run_generation(
     if not only_set or "tile_secondary" in only_set or "atlas_autotile" in only_set:
         s_pref, s_neg_base = _tile_prompt_pair(t_s_prefix, kit["secondary_terrain_prompt"], t_neg, px_hint=px_hint)
         ts_p, ts_n = style_guide.inject_style_into_prompt(
-            f"{s_pref}, {kit['secondary_terrain_prompt']}",
+            f"{s_pref}, {style_guide.surface_brief(kit['secondary_terrain_prompt'], perspective=raw_persp)}",
             s_neg_base,
             d_tile,
             using_style_refs=False,
@@ -399,23 +403,26 @@ def run_generation(
     ])
     total_wall = round(time.perf_counter() - t0, 2)
     summary = json.loads(batch_summary_path.read_text(encoding="utf-8"))
-    by_name = {str(rec.get("name")): rec for rec in summary.get("stills", [])}
-
+    requested = {item["name"] for item in stills}
+    by_name = {rec["name"]: rec for rec in summary.get("stills", []) if rec.get("name") in requested}
+    produced: set[str] = set()
     p_path = kdir / "assets" / "tiles" / "tile_primary.png"
     s_path = kdir / "assets" / "tiles" / "tile_secondary.png"
 
-    if "tile_primary" in by_name and Path(by_name["tile_primary"]["raw_png"]).is_file():
+    if Path(by_name.get("tile_primary", {}).get("raw_png") or "").is_file():
         with Image.open(by_name["tile_primary"]["raw_png"]) as raw_p:
             wrap_y_p = not _is_wall_elevation_prompt(str(kit.get("primary_terrain_prompt") or ""))
             seam_p = world_kit.make_seamless_tile(raw_p, ts_px, pixel_crisp=is_px, wrap_y=wrap_y_p)
             seam_p.save(p_path, "PNG")
-    if "tile_secondary" in by_name and Path(by_name["tile_secondary"]["raw_png"]).is_file():
+            produced.add("tile_primary")
+    if Path(by_name.get("tile_secondary", {}).get("raw_png") or "").is_file():
         with Image.open(by_name["tile_secondary"]["raw_png"]) as raw_s:
             wrap_y_s = not _is_wall_elevation_prompt(str(kit.get("secondary_terrain_prompt") or ""))
             seam_s = world_kit.make_seamless_tile(raw_s, ts_px, pixel_crisp=is_px, wrap_y=wrap_y_s)
             seam_s.save(s_path, "PNG")
+            produced.add("tile_secondary")
 
-    if p_path.is_file() and s_path.is_file():
+    if produced and p_path.is_file() and s_path.is_file() and not ((requested - produced) & {"tile_primary", "tile_secondary"}):
         persp_mode = str(kit.get("perspective") or "top_down").strip().lower()
         with Image.open(p_path) as pim, Image.open(s_path) as sim:
             atlas, var_a, var_b = world_kit.build_autotile_atlas(pim, sim, ts_px, pixel_crisp=is_px)
@@ -426,17 +433,19 @@ def run_generation(
             blob_atlas.save(kdir / "assets" / "tiles" / "atlas_blob.png", "PNG")
             var_a.save(kdir / "assets" / "tiles" / "tile_variant_a.png", "PNG")
             var_b.save(kdir / "assets" / "tiles" / "tile_variant_b.png", "PNG")
+            produced.update({"tile_variant_a", "tile_variant_b", "atlas_autotile"})
             kit["blob_atlas_file"] = "assets/tiles/atlas_blob.png"
             if persp_mode == "isometric":
                 iso_atlas = world_kit.build_isometric_tile_atlas(pim, sim, ts_px, pixel_crisp=is_px)
                 iso_atlas.save(kdir / "assets" / "tiles" / "atlas_iso.png", "PNG")
                 kit["iso_atlas_file"] = "assets/tiles/atlas_iso.png"
 
-    if "backdrop_parallax" in by_name and Path(by_name["backdrop_parallax"]["raw_png"]).is_file():
+    if Path(by_name.get("backdrop_parallax", {}).get("raw_png") or "").is_file():
         bd_dest = kdir / "assets" / "backdrop" / "backdrop_parallax.png"
         bd_dest.parent.mkdir(parents=True, exist_ok=True)
         with Image.open(by_name["backdrop_parallax"]["raw_png"]) as raw_bd:
             world_kit.make_horizontal_seamless_backdrop(raw_bd, pixel_crisp=is_px).save(bd_dest, "PNG")
+            produced.add("backdrop_parallax")
 
     for comp in kit["components"]:
         cid = comp["id"]
@@ -452,11 +461,16 @@ def run_generation(
                     scale_class=_infer_prop_scale_class(comp),
                     add_contact_ao=(not is_px),
                 )
-        if cid in by_name or (comp["kind"] == "atlas" and ("tile_primary" in by_name or "tile_secondary" in by_name)):
+                produced.add(cid)
+        if cid in produced and (kdir / comp["file"]).is_file():
+            comp["status"] = "ready"
+            comp["produced_by"] = eff_job_id
             shutil.rmtree(kdir / "_materials" / f"world_component__{cid}", ignore_errors=True)
-        comp["status"] = "ready"
+        elif cid in requested or not (kdir / comp["file"]).is_file() or comp.get("status") != "ready":
+            comp["status"] = "missing"
+            comp.pop("produced_by", None)
 
-    kit["status"] = "ready"
+    kit["status"] = "ready" if all(c["status"] == "ready" for c in kit["components"]) else "incomplete"
     gen_jobs = list(kit.get("generation_jobs") or [])
     if eff_job_id not in gen_jobs:
         gen_jobs.append(eff_job_id)
@@ -473,6 +487,8 @@ def run_generation(
     }
     world_kit.run_world_kit_qa(kdir, kit)
     updated = world_kit.save_world_kit_raw(WORLDS_ROOT, kit)
+    if requested - produced:
+        raise RuntimeError("World Kit missing outputs: " + ", ".join(sorted(requested - produced)))
     print(f"[WorldKit] Complete for {kit['id']} in {kit['gpu_timings']['wall_total_s']}s", flush=True)
     return updated
 

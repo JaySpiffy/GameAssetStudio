@@ -692,9 +692,11 @@ def _load_font_cached(size: int, family: str = "sans") -> ImageFont.ImageFont | 
         bundled = ("DejaVuSansMono-Bold.ttf", "DejaVuSansMono.ttf", "DejaVuSans-Bold.ttf")
     else:
         bundled = ("DejaVuSans-Bold.ttf", "DejaVuSans.ttf")
-    cands = [str(_BUNDLED_FONTS_DIR / bf) for bf in bundled] + [
-        "C:/Windows/Fonts/segoeui.ttf",
-        "C:/Windows/Fonts/arial.ttf",
+    cands = [str(_BUNDLED_FONTS_DIR / bf) for bf in bundled]
+    if os.environ.get("WINDIR"):
+        windows_fonts = Path(os.environ["WINDIR"]) / "Fonts"
+        cands.extend(str(windows_fonts / font) for font in ("segoeui.ttf", "arial.ttf"))
+    cands += [
         "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
         "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
     ]

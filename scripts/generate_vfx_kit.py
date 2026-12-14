@@ -439,6 +439,17 @@ def run_generation(
 
 
 def run_batch_generation(kit_specs: list[dict[str, Any]], *, batch_size: int = 4) -> list[dict[str, Any]]:
+    from studio_runtime import birefnet_cutout
+    try:
+        if kit_specs and birefnet_cutout.cpu_cutout_expected():
+            birefnet_cutout._check_cpu_headroom()
+        return _run_batch(kit_specs, batch_size=batch_size)
+    except Exception as exc:
+        vfx_kit.fail_batch(VFX_ROOT, kit_specs, exc)
+        raise
+
+
+def _run_batch(kit_specs, *, batch_size):
     """Coalesce multiple VFX kit hero stills into one micro-batched studio run, then finalize each kit."""
     if not kit_specs:
         return []

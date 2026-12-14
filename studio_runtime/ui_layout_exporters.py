@@ -730,7 +730,8 @@ def _export_unity_layout(
     (u_root / "ui_layout_unity.json").write_text(json_txt, encoding="utf-8")
 
     cs_rel = f"unity/Assets/Editor/ImportGameAssetStudioUILayout_{pascal}.cs"
-    cs_code = f'''#if UNITY_EDITOR
+    cs_code = f'''#if UNITY_EDITOR && (UNITY_UGUI || SPIFFY_UGUI)
+// Define SPIFFY_UGUI after installing com.unity.ugui to enable the prefab menu.
 using System;
 using System.Collections.Generic;
 using System.IO;

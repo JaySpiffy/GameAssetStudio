@@ -373,7 +373,7 @@ function Start-StudioSetup {
                 Send-SetupProgress "Checking existing models and downloading missing files for $pack..."
                 $download = $runner + @('/workspace/scripts/download_models.py','--models-dir','/workspace/models','--preset',$pack)
                 Invoke-SetupTool $DockerExe $download -Stream
-                Send-SetupProgress "Verifying model file sizes for $pack..."
+                Send-SetupProgress "Verifying model sizes and SHA-256 for $pack..."
                 Invoke-SetupTool $DockerExe ($download + @('--verify-only')) -Stream
             }
             if (!$saved) {

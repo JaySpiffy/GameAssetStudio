@@ -327,8 +327,12 @@ def export_vfx_kit_pack(
                 "Material:",
                 "  serializedVersion: 8",
                 f"  m_Name: {slug}_VFX",
-                "  m_Shader: {fileID: 4800000, guid: 933532a4fcc9baf4fa0491de14d08ed7, type: 3}",
+                "  m_Shader: {fileID: 4800000, guid: 0406db5a14f94604a8c57ccfbc9f3b46, type: 3}",
+                "  m_CustomRenderQueue: 3000",
+                "  m_ValidKeywords: [_SURFACE_TYPE_TRANSPARENT]",
+                "  stringTagMap: {RenderType: Transparent}",
                 "  m_SavedProperties:",
+                "    serializedVersion: 3",
                 "    m_TexEnvs:",
                 "    - _BaseMap:",
                 f"        m_Texture: {{fileID: 2800000, guid: {sguid}, type: 3}}",
@@ -342,6 +346,9 @@ def export_vfx_kit_pack(
                 f"    - _SrcBlend: {src_blend}",
                 f"    - _DstBlend: {dst_blend}",
                 "    - _Surface: 1",
+                "    - _ZWrite: 0",
+                "    - _SrcBlendAlpha: 1",
+                f"    - _DstBlendAlpha: {dst_blend}",
                 f"    - _Blend: {2 if is_add_v else 0}",
                 "    m_Colors:",
                 "    - _BaseColor: {r: 1, g: 1, b: 1, a: 1}",
@@ -413,6 +420,20 @@ public static class {pascal}
         {{
             Shader partShader = Shader.Find("Universal Render Pipeline/Particles/Unlit") ?? Shader.Find("Particles/Standard Unlit");
             if (partShader != null) mat.shader = partShader;
+            mat.SetOverrideTag("RenderType", "Transparent");
+            mat.renderQueue = (int)UnityEngine.Rendering.RenderQueue.Transparent;
+            mat.SetFloat("_Surface", 1);
+            mat.SetFloat("_Blend", {2 if is_add_v else 0});
+            mat.SetFloat("_Mode", {4 if is_add_v else 2});
+            mat.SetFloat("_SrcBlend", {src_blend});
+            mat.SetFloat("_DstBlend", {dst_blend});
+            mat.SetFloat("_SrcBlendAlpha", 1);
+            mat.SetFloat("_DstBlendAlpha", {dst_blend});
+            mat.SetFloat("_ZWrite", 0);
+            mat.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+            mat.EnableKeyword("_ALPHABLEND_ON");
+            mat.DisableKeyword("_ALPHATEST_ON");
+            mat.DisableKeyword("_ALPHAPREMULTIPLY_ON");
             EditorUtility.SetDirty(mat);
             if (psr != null) psr.sharedMaterial = mat;
         }}
@@ -429,6 +450,9 @@ public static class {pascal}
 '''
         (pack_dir / cs_rel).write_text(ps_cs, encoding="utf-8")
         t_rel = f"unity/Assets/GameAssetStudio/VFX/{slug}/Textures/sheet_vfx.png"
+        directory = Path(anim_rel).parent
+        engine_files.extend((directory / path).as_posix() for path in
+                            engine_integrations.unity_controller(pack_dir / directory, slug, ["effect"]))
         engine_files.extend([t_rel, f"{t_rel}.meta", anim_rel, mat_rel, cs_rel])
 
     if engine == "godot4":
@@ -440,7 +464,9 @@ public static class {pascal}
         )
         engine_files.extend(s for s in import_sidecars if s not in engine_files)
 
+    from studio_runtime import model_ledger
     manifest_out = {
+        "model_ledger": model_ledger.derived("vfx_kit", kit, vfx_root.parent / "studio_jobs", ["sheet_vfx"]),
         "schema_version": 1,
         "pack_id": pack_id,
         "kit_id": kit["id"],

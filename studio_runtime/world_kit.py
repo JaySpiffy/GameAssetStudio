@@ -1144,6 +1144,22 @@ def write_world_manifest(kit_dir: Path, kit: dict[str, Any]) -> Path:
     return mpath
 
 
+def resolve_world_filters(tokens: list[str], components: list[dict[str, Any]]) -> list[str]:
+    ids = {c["id"].lower(): c["id"] for c in components}
+    props = [c["id"] for c in components if c.get("kind") == "prop"]
+    result = []
+    for tok in tokens:
+        key = tok.strip().lower()
+        if key in ids:
+            result.append(ids[key])
+        elif key in ("props", "props_only") and props:
+            result.extend(props)
+        else:
+            alternate = key[5:] if key.startswith("prop_") else "prop_" + key
+            result.append(ids[alternate] if ids.get(alternate) in props else tok)
+    return list(dict.fromkeys(result))
+
+
 def _hydrate_world_kit(worlds_root: Path, data: dict[str, Any]) -> dict[str, Any]:
     out = dict(data)
     kid = out["id"]
@@ -1163,7 +1179,12 @@ def _hydrate_world_kit(worlds_root: Path, data: dict[str, Any]) -> dict[str, Any
     out["iso_atlas_url"] = f"/api/world_kits/{kid}/assets/{iso_rel}" if iso_rel else ""
     for c in out.get("components", []):
         rel = str(c.get("file") or "")
-        c["preview_url"] = f"/api/world_kits/{kid}/assets/{rel}" if rel else ""
+        exists = bool(rel) and (kdir / rel).is_file()
+        if c.get("status") == "ready" and not exists:
+            c["status"] = "missing"
+        c["preview_url"] = f"/api/world_kits/{kid}/assets/{rel}" if exists and c.get("status") == "ready" else ""
+    if out.get("status") == "ready" and any(c.get("status") != "ready" for c in out.get("components", [])):
+        out["status"] = "incomplete"
     _sync_review_counts(out)
     return out
 

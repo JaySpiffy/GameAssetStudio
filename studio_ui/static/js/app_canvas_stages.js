@@ -110,7 +110,7 @@
         </div>
         <div style="display:flex;gap:5px;flex-wrap:wrap;font-size:11px;color:var(--dim)">
           ${a.width ? `<span>${a.width}×${a.height}</span>` : ""}
-          ${a.qa_score != null ? `<span>· QA ${a.qa_score}</span>` : ""}
+          ${a.visual_review ? `<span>· Technical ${esc(a.technical_grade)} · Visual ${esc(a.visual_review.status)}</span>` : ""}
         </div>
         <div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:auto">
           <button type="button" class="btn btn-teal btn-sm var-approve-btn" data-key="${esc(k)}">Approve</button>
@@ -640,6 +640,30 @@
     document.getElementById("animPlayBtn").textContent = "Pause";
     _animStage.raf = requestAnimationFrame(_tickAnimPlayer);
   });
+  async function repairAnimation(operation, button) {
+    const asset = state.assets.find(a => assetKey(a) === document.getElementById("animClipSel").value);
+    if (!asset || asset.kind !== "animation") return showToast("Select a finished clip first.", "err");
+    _animStage.playing = false;
+    const single = operation === "reroll";
+    const start = single ? _animStage.frame : Number(document.getElementById("spanFirst").value) - 1;
+    const end = single ? start : Number(document.getElementById("spanLast").value) - 1;
+    if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end < start || end >= _animStage.count)
+      return showToast("Choose a valid frame range in this clip.", "err");
+    const body = {operation, start_frame:start, end_frame:end, animation:asset.name,
+      project_id:getActiveProject()?.id || "", source_job_id:asset.job_id || state.selectedJobId,
+      prompt:document.getElementById("repairPrompt").value.trim()};
+    button.disabled = true;
+    try {
+      const response = await fetch("/api/run/animate/repair",{method:"POST", headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+      if (!response.ok) throw new Error(await response.text());
+      state.selectedJobId = (await response.json()).job_id;
+      showToast("Repair queued as a new clip.", "ok");
+      await refreshActiveAssets();
+    } catch (err) { showToast(err.message, "err"); }
+    finally { button.disabled = false; }
+  }
+  document.getElementById("rerollPose")?.addEventListener("click", e => repairAnimation("reroll",e.currentTarget));
+  document.getElementById("repairSpan")?.addEventListener("click", e => repairAnimation("span",e.currentTarget));
   document.getElementById("animClipSel")?.addEventListener("change", _loadSelectedAnimStage);
   document.getElementById("animSpriteSel")?.addEventListener("change", () => { if (state.activeCategory === "animations") _loadSelectedAnimStage(); });
   document.getElementById("animEndSel")?.addEventListener("change", () => { if (state.activeCategory === "animations") _loadSelectedAnimStage(); });

@@ -47,6 +47,12 @@ def _stage(name: str, detail: str = "") -> None:
     print(msg, flush=True)
 
 
+def effect_seed(base_seed, cue_id):
+    import hashlib
+    key = f"sfx:{base_seed}:{cue_id.strip().casefold()}".encode()
+    return int.from_bytes(hashlib.sha256(key).digest()[:4], "big") & 0x7ffffff0
+
+
 def run_audio_kit_generation(
     audio_kits_root: Path,
     kit_id: str,
@@ -136,7 +142,7 @@ def run_audio_kit_generation(
             cloop = bool(cue.get("loop", kit.get("loop", category in ("music", "ambient"))))
             cloop_xf = float(cue.get("loop_crossfade_s") or kit.get("loop_crossfade_s") or 0.8)
             gen_dur = (cdur + cloop_xf) if (category in ("music", "ambient") and cloop) else cdur
-            cue_seed = base_seed + cue_idx * 100
+            cue_seed = effect_seed(base_seed, cue_id) if category == "sfx" else base_seed + cue_idx * 100
             is_last = (cue_idx == len(cues) - 1)
             cue_engine = fallback_engine if (offline or engine in _PROCEDURAL_ENGINES) else engine
             expected_engine = engine
@@ -316,6 +322,7 @@ def run_audio_kit_generation(
                     "requested_engine": engine,
                     "effective_requested_engine": expected_engine,
                     "actual_engine": cue_engine,
+                    "executed_weights": fitem.get("executed_weights", []),
                     "fallback_reason": fallback_reason or None,
                     "license_tier": cue_lic["license_tier"],
                     "dsp_preset": cdsp,
@@ -373,6 +380,10 @@ def run_audio_kit_generation(
             fresh["license_tier"] = lic["license_tier"]
             fresh["license_note"] = lic["license_note"]
             fresh["takes"] = generated_takes
+            if category == "sfx":
+                fresh["warnings"] = audio_qa.effect_warnings(audio_kits_root, kit, generated_takes)
+                for warning in fresh["warnings"]:
+                    print(f"WARN: {warning}", flush=True)
             fresh = audio_kit.save_audio_kit_raw(audio_kits_root, fresh)
         _stage("complete", f"ready takes={len(generated_takes)}")
         return fresh

@@ -290,7 +290,8 @@ def test_material_bundle_exporters_godot4_unity_urp_and_generic(tmp_path: Path) 
         names = set(zf.namelist())
         alb_meta = zf.read(next(n for n in names if n.endswith(".png.meta") and "_Normal" not in n and "_Mask" not in n and "_Emissive" not in n and "_Height" not in n and "_Roughness" not in n)).decode("utf-8")
         norm_meta = zf.read(next(n for n in names if n.endswith("_Normal.png.meta"))).decode("utf-8")
-        assert "secondarySpriteTextures:" in alb_meta and "_NormalMap" in alb_meta and "_MaskTex" in alb_meta
+        assert "  spriteSheet:" in alb_meta and "    secondaryTextures:" in alb_meta.split("  spriteSheet:",1)[1]
+        assert "_NormalMap" in alb_meta and "_MaskTex" in alb_meta and "sRGBTexture: 0" in norm_meta
         assert "textureType: 1" in norm_meta
 
     # Generic bundle

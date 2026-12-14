@@ -371,7 +371,10 @@ shape = SubResource("CircleShape2D_body")
         )
         engine_files.extend(s for s in import_sidecars if s not in engine_files)
 
+    from studio_runtime import model_ledger
     manifest_out = {
+        "model_ledger": model_ledger.directional(kit, dir_root.parent / "studio_jobs", kdir),
+        "clip_review": kit["qa_summary"].get("clip_metrics", {}),
         "schema_version": 1,
         "pack_id": pack_id,
         "kit_id": kit["id"],

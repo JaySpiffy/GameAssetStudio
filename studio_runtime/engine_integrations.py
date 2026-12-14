@@ -1411,3 +1411,57 @@ public static class {cls}
 #endif
 '''
 
+
+
+def unity_controller(directory, slug, clips):
+    """Ship native controller states and stable clip GUIDs on the first import."""
+    import json
+    if not clips:
+        return []
+    paths, states, nodes = [], [], []
+    def meta(path, file_id):
+        guid = deterministic_guid(f"{directory}:{path.name}")
+        sidecar = path.with_name(path.name + ".meta")
+        sidecar.write_text(f"fileFormatVersion: 2\nguid: {guid}\nNativeFormatImporter:\n  externalObjects: {{}}\n  mainObjectFileID: {file_id}\n", encoding="utf8")
+        paths.append(sidecar.name)
+        return guid
+    for i, name in enumerate(clips):
+        guid = meta(directory / (name + ".anim"), 7400000)
+        sid = 110200000 + i
+        states.extend([f"  - serializedVersion: 1", f"    m_State: {{fileID: {sid}}}",
+                       f"    m_Position: {{x: {260+240*(i%4)}, y: {60+70*(i//4)}, z: 0}}"])
+        nodes.append(f"""--- !u!1102 &{sid}
+AnimatorState:
+  serializedVersion: 6
+  m_ObjectHideFlags: 1
+  m_Name: {json.dumps(name)}
+  m_Speed: 1
+  m_Transitions: []
+  m_StateMachineBehaviours: []
+  m_WriteDefaultValues: 1
+  m_Motion: {{fileID: 7400000, guid: {guid}, type: 2}}""")
+    ctl = directory / (slug + ".controller")
+    ctl.write_text(f"""%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!91 &9100000
+AnimatorController:
+  m_Name: {json.dumps(slug)}
+  serializedVersion: 5
+  m_AnimatorParameters: []
+  m_AnimatorLayers:
+  - serializedVersion: 5
+    m_Name: Base Layer
+    m_StateMachine: {{fileID: 110700000}}
+    m_SyncedLayerIndex: -1
+    m_DefaultWeight: 1
+    m_Controller: {{fileID: 9100000}}
+--- !u!1107 &110700000
+AnimatorStateMachine:
+  serializedVersion: 6
+  m_ObjectHideFlags: 1
+  m_Name: Base Layer
+  m_ChildStates:
+""" + "\n".join(states) + "\n  m_DefaultState: {fileID: 110200000}\n" + "\n".join(nodes) + "\n", encoding="utf8")
+    paths.append(ctl.name)
+    meta(ctl, 9100000)
+    return paths

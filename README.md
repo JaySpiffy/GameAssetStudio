@@ -1,19 +1,8 @@
-# Spiffy Asset Studio Community 1.3 Beta
+# Spiffy Asset Studio Community 1.3.1 Beta
 
-Spiffy Asset Studio (formerly Game Asset Studio) by JaySpiffy. [Website](https://spiffyassetstudio.com) · [YouTube](https://www.youtube.com/@SpiffyAssetStudio) · [Discord](https://discord.gg/eqfqafX6vx) · [itch.io](https://jayspiffy.itch.io/)
+Spiffy Asset Studio (formerly Game Asset Studio) by JaySpiffy. [YouTube](https://www.youtube.com/@SpiffyAssetStudio) · [Discord](https://discord.gg/eqfqafX6vx)
 
-> **[Download Community 1.3 Beta](https://github.com/JaySpiffy/GameAssetStudio/releases/latest)**
->
-> Under **Assets**, choose [`SpiffyAssetStudio-Community-1.3.0-preview.zip`](https://github.com/JaySpiffy/GameAssetStudio/releases/download/v1.3.0/SpiffyAssetStudio-Community-1.3.0-preview.zip). Skip the two **Source code** archives. The ZIP filename and dashboard say *Preview*; that's the same 1.3 Beta build.
->
-> **Install on Windows** with Docker Desktop running in Linux container mode.
-> 1. Extract the ZIP into a permanent folder you can write to.
-> 2. Open the extracted folder and double-click **Setup Spiffy Asset Studio.cmd**.
-> 3. Review the recommended settings and select **Install Studio**.
->
-> [Check hardware requirements](#hardware--compatibility) · [Full setup instructions](#quickstart)
-
-This beta is for testing. Keep a backup of your projects and use a separate installation while testing.
+This source beta is for local testing. Keep a backup of your projects and use a separate installation while testing.
 
 **Official repository:** [github.com/JaySpiffy/GameAssetStudio](https://github.com/JaySpiffy/GameAssetStudio) · by [JaySpiffy](https://github.com/JaySpiffy)
 
@@ -21,7 +10,6 @@ This beta is for testing. Keep a backup of your projects and use a separate inst
 
 Open-source local 2D & 2.5D game asset production suite: hero sprites, 4/8-dir `Wan 2.2` & `MiniMax H3` (with synced 32 kHz stereo audio) animations, pluggable ComfyUI video workflows, 47-tile autotiles, 2D normal-map lighting, modular bone rigs, game audio, Godot 4 live-sync, and a 127-tool MCP server on a single 12–16 GB+ consumer GPU.
 
-[![Website](https://img.shields.io/badge/Website-spiffyassetstudio.com-5EE6C0?style=for-the-badge&logo=googlechrome&logoColor=white)](https://spiffyassetstudio.com) [![YouTube](https://img.shields.io/badge/YouTube-%40SpiffyAssetStudio-FF0000?style=for-the-badge&logo=youtube&logoColor=white)](https://www.youtube.com/@SpiffyAssetStudio) [![Discord](https://img.shields.io/badge/Discord-Join%20the%20community-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/eqfqafX6vx)
 [![Sponsor JaySpiffy](https://img.shields.io/badge/Sponsor-JaySpiffy-ea4aaa?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/JaySpiffy) [![Game Asset Store on itch.io](https://img.shields.io/badge/itch.io-Game%20Asset%20Store-FA5C5C?style=for-the-badge&logo=itchdotio&logoColor=white)](https://jayspiffy.itch.io/)
 [![GitHub Stars](https://img.shields.io/github/stars/JaySpiffy/GameAssetStudio?style=for-the-badge&logo=github)](https://github.com/JaySpiffy/GameAssetStudio/stargazers)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg?style=for-the-badge)](LICENSE)
@@ -35,37 +23,6 @@ Open-source local 2D & 2.5D game asset production suite: hero sprites, 4/8-dir `
 > Spiffy Asset Studio is free and open source. If it saves you time, you can [sponsor development on GitHub](https://github.com/sponsors/JaySpiffy) or [browse the game assets I make with it on itch.io](https://jayspiffy.itch.io/).
 >
 > Want to see what the Studio can make? The [Medieval Fantasy Mega Pack](https://jayspiffy.itch.io/medieval-fantasy-mega-pack-375-hand-painted-props-normal-maps) has a free 10-prop sample. Bug reports, feedback, and sharing the project help too.
-
-<p align="center">
-  <img src="docs/images/readme-banner.gif" width="720" alt="Spiffy Asset Studio Community 1.3: a lighthouse keeper, a rescue ship and a potion shop, made with the Studio and playing in Godot 4"/>
-</p>
-
-<table>
-  <tr>
-    <td align="center"><img src="docs/images/anim-pippin-hover.gif" width="200" alt="Pippin the moth hovering"/><br/><sub><b>Flying</b> · hover loop</sub></td>
-    <td align="center"><img src="docs/images/anim-brine-idle.gif" width="200" alt="Brine the lighthouse keeper idling in the wind"/><br/><sub><b>Humanoid</b> · idle loop (Wan 2.2)</sub></td>
-    <td align="center"><img src="docs/images/anim-tideglass-swim.gif" width="200" alt="Tideglass the lanternfish swimming"/><br/><sub><b>Swimming</b> · swim cycle</sub></td>
-  </tr>
-</table>
-
-<p align="center">
-  <img src="docs/images/moonrise-cast.png" width="720" alt="The six pixel-art customers of Moonrise Market: Mira, Pippa, Bram, Opal, Moss and Sage"/><br/>
-  <sub><b>Moonrise Market cast</b> · pixel-art characters for a Godot 4 shop game</sub>
-</p>
-
-<table>
-  <tr>
-    <td width="33%"><img src="docs/images/game-moonrise-market.jpg" alt="Moonrise Market potion shop in Godot 4"/><br/><sub><b>Moonrise Market</b> · shop game</sub></td>
-    <td width="33%"><img src="docs/images/game-sunskip.jpg" alt="Sunskip rescue flight in Godot 4"/><br/><sub><b>Sunskip</b> · arcade flight</sub></td>
-    <td width="33%"><img src="docs/images/game-low-tide.jpg" alt="Low Tide lighthouse scene in Godot 4"/><br/><sub><b>Low Tide</b> · lighting scene</sub></td>
-  </tr>
-</table>
-
-![Spiffy Asset Studio Asset Library showing Moonrise Market sprites](docs/images/spiffy-asset-library.jpg)
-
-<sub>Art made locally with Spiffy Asset Studio 1.3 (AI-generated). The example games run in Godot 4; their code was written with AI coding agents.</sub>
-
----
 
 ## Why Spiffy Asset Studio?
 
@@ -86,7 +43,7 @@ Most AI game-art scripts stop at generating raw square PNGs. **Spiffy Asset Stud
    - Non-destructive 20-step undo/redo history, pixel-art brush/flood/dither tools, `EPX` & AI upscaling/outpainting, SHA-256 guarded AI mask inpainting, and OpenGL `+Y` normal / roughness / emissive map synthesis with real-time multi-light preview.
 6. **Audio Studio (`:8192`) — SFX, Emotional Voice & Looping Music**
    - Mutual-exclusion GPU VRAM manager lazy-loading at most one audio model at a time (SFX via `Stable Audio Open Small` / `TangoFlux` / CC0 procedural synth; emotional VO & zero-shot voice cloning via `Qwen3-TTS` & `Chatterbox`; music loops via `ACE-Step 1.5`), synced directly to animation timelines.
-7. **AI Agent Native (`126` Stdio MCP Tools + Bundled Skills)**
+7. **AI Agent Native (`127` Stdio MCP Tools + Bundled Skills)**
    - Drive every studio end-to-end from **Claude Code, Cursor, OpenAI Codex, or Google Antigravity** via zero-dependency [`studio_mcp/server.py`](studio_mcp/server.py) and ready-to-use agent skills under [`skills/`](skills/).
 
 ---
@@ -100,7 +57,7 @@ Spiffy Asset Studio **automatically detects your GPU architecture** at runtime (
 | **NVIDIA RTX 50-Series (16 GB+ VRAM)** *(e.g. RTX 5070 Ti, 5080, 5090)* | `docker-compose.yml` + `--preset blackwell` | Native Blackwell `NVFP4` UNETs with native PyTorch attention. |
 | **NVIDIA RTX 30 / 40-Series (16–24 GB VRAM)** *(e.g. RTX 3090, 4060 Ti 16GB, 4070 Ti Super, 4080, 4090)* | `docker-compose.yml` + `--preset starter` | Auto-falls back to `ComfyUI-GGUF` (`Q4_K_M` / `Q6_K`) + `FP8` Wan 2.2 with native PyTorch attention. |
 | **NVIDIA 12 GB VRAM / 16–32 GB Host RAM** *(e.g. RTX 3060 12GB, 4070)* | `docker-compose.yml` + `docker-compose.lite.yml` + `--preset starter` | Lower container RAM/SHM caps & `--reserve-vram 2.0` for `Q4_K_M` stills, pose kits, worlds, UI, and procedural/timeline tools. |
-| **macOS / AMD GPU / Low-VRAM Laptop** | `docker-compose.remote.yml` | Runs `studio-ui`, Refine Workbench, Godot/Unity exporters, and all 126 MCP tools locally on CPU while pointing `COMFYUI_URL` to a RunPod / cloud / LAN ComfyUI server. |
+| **macOS / AMD GPU / Low-VRAM Laptop** | `docker-compose.remote.yml` | Runs `studio-ui`, Refine Workbench, Godot/Unity exporters, and all 127 MCP tools locally on CPU while pointing `COMFYUI_URL` to a RunPod / cloud / LAN ComfyUI server. |
 
 > **Note:** Local neural generation requires **Windows (WSL2 Docker Desktop) or Linux** with NVIDIA Container Toolkit (`12 GB+` VRAM for stills/edits; `16 GB+` VRAM recommended for local `Wan 2.2 14B` animations).
 
@@ -110,11 +67,11 @@ Spiffy Asset Studio **automatically detects your GPU architecture** at runtime (
 
 ### Windows guided setup
 
-1. [Download the Community ZIP](https://github.com/JaySpiffy/GameAssetStudio/releases/latest) from **Assets** and extract it into a permanent writable folder. Start [Docker Desktop](https://docs.docker.com/desktop/setup/install/windows-install/) with Linux containers.
+1. Extract the ZIP into a permanent writable folder. Start [Docker Desktop](https://docs.docker.com/desktop/setup/install/windows-install/) with Linux containers.
 2. Double-click **Setup Spiffy Asset Studio.cmd**. Review the recommended mode, image pack and optional Wan 2.2 animation models. Setup uses Python inside Docker.
 3. Select **Install Studio**. Leave the window open during the build and downloads. The browser opens once Studio connects.
 
-Setup creates a separate Docker project for this folder and reuses the shared `game_asset_studio_models` volume. It checks model sizes, not cryptographic hashes. Check free space in Docker Desktop if its disk is on another drive. Stop other Studio copies before starting this one. The wizard leaves the existing .env alone.
+Setup creates a separate Docker project for this folder and reuses the shared `game_asset_studio_models` volume. The model downloader checks file sizes and SHA-256 digests. Check free space in Docker Desktop if its disk is on another drive. Stop other Studio copies before starting this one. The wizard leaves the existing .env alone.
 
 Keep the folder in place. Use **Start-Studio.cmd** and **Stop-Studio.cmd** or the optional desktop shortcuts. Run setup again to retry or add models. Stop after step waits for the current command. The local .env.studio file remembers the mode. Use a new folder to switch modes. MiniMax H3 and neural audio weights require separate setup.
 
@@ -200,7 +157,8 @@ Point any MCP-compatible coding agent at [`studio_mcp/server.py`](studio_mcp/ser
   }
 }
 ```
-- Full reference of all **126 MCP tools**: [`studio_mcp/README.md`](studio_mcp/README.md)
+- For smaller context windows use `python studio_mcp/server.py --profile slim`. Full mode is still the default. Slim advertises 22 tools at startup. Use `discover_studio_tools` then `call_studio_tool` for the rest. This saves context at the cost of an extra lookup.
+- Full reference of all **127 MCP tools**: [`studio_mcp/README.md`](studio_mcp/README.md)
 - Reusable art-direction, studio workflow, and Godot 4 polish skills: [`skills/`](skills/)
 
 ---

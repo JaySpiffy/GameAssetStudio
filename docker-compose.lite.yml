@@ -11,8 +11,13 @@ services:
 
   studio-ui:
     cpus: "4"
-    mem_limit: 4g
-    memswap_limit: 6g
+    # CPU cutout can peak near 8 GiB. Leave room for the UI and image buffers.
+    mem_limit: 10g
+    memswap_limit: 14g
+    # Return large temporary CPU inference buffers to Linux between cutouts.
+    environment:
+      - MALLOC_MMAP_THRESHOLD_=131072
+      - MALLOC_TRIM_THRESHOLD_=131072
     shm_size: "2gb"
 
   studio-audio:

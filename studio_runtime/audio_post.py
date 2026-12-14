@@ -581,7 +581,10 @@ def synthesize_procedural_sfx(
         core = np.sin(phase) + 0.35 * np.sin(2.0 * phase)
         env = np.exp(-t * (5.5 / max(0.4, dur)))
         sig = core * env + _box_lowpass(noise[:, None], 5)[:, 0] * np.exp(-t * 28.0) * 0.25
-    elif re.search(r"coin|pickup|gem|chime|bell|ui|click|confirm|level|power.?up", text):
+    elif re.search(r"\b(jump|swoosh)\b", text):
+        gust = _box_lowpass(noise[:, None], 6)[:, 0] - _box_lowpass(noise[:, None], 32)[:, 0]
+        sig = gust * np.sin(math.pi * t / dur) ** 2
+    elif re.search(r"\b(coin|pickup|gem|chime|bell|ui|click|confirm|level|power.?up)\b", text):
         f_base = (780.0 if "coin" in text or "chime" in text else 540.0) * detune
         step_idx = (t > (0.08 if dur > 0.3 else 0.04)).astype(np.float32)
         freq = f_base * (1.0 + 0.498 * step_idx)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import os
+import json
 import re
 import struct
 from typing import Any
@@ -58,6 +59,11 @@ def normalize_godot_res_root(raw_root: str, pack_slug: str) -> str:
         safe_slug = re.sub(r"[^A-Za-z0-9_-]+", "_", str(pack_slug or "pack")).strip("_") or "pack"
         return f"res://assets/{safe_slug}"
     return "res://" + "/".join(parts)
+
+
+def character_resource_root(root: str, character_id: str, name: str) -> str:
+    # Display names and pack versions can change independently of the character ID.
+    return normalize_godot_res_root(root, f"{character_id or name}_pack")
 
 
 def infer_anim_clip_name(name: str) -> str:
@@ -177,6 +183,11 @@ def resolve_frame_duration_ms(fr: dict[str, Any], fps: float, tick_rate: int = 6
     raw_ms = fr.get("duration_ms") if fr.get("duration_ms") is not None else fr.get("durationMs")
     if raw_ms is not None:
         try:
+            if fr.get("duration") is not None:
+                # Older sheets serialized round(round(1000/fps) * multiplier).
+                rel = float(fr["duration"])
+                if float(raw_ms) == max(20, round(round(default_ms) * rel)):
+                    return max(1.0, default_ms * rel)
             return max(1.0, float(raw_ms))
         except (TypeError, ValueError):
             pass
@@ -191,23 +202,7 @@ def resolve_frame_duration_ms(fr: dict[str, Any], fps: float, tick_rate: int = 6
 def resolve_godot_frame_duration(fr: dict[str, Any], fps: float, tick_rate: int = 60) -> float:
     """Resolve Godot 4 SpriteFrames per-frame relative `duration` multiplier."""
     eff_fps = max(1.0, float(fps or 12.0))
-    raw_ticks = fr.get("durationTicks") if fr.get("durationTicks") is not None else fr.get("duration_ticks")
-    if raw_ticks is not None:
-        try:
-            eff_tr = max(12, int(tick_rate or 60))
-            return round(max(0.05, float(raw_ticks) * eff_fps / float(eff_tr)), 6)
-        except (TypeError, ValueError):
-            pass
-    if fr.get("duration") is not None:
-        try:
-            return max(0.05, float(fr["duration"]))
-        except (TypeError, ValueError):
-            pass
-    if any(k in fr and fr[k] is not None for k in ("duration_ms", "durationMs")):
-        base_ms = 1000.0 / eff_fps
-        fr_ms = resolve_frame_duration_ms(fr, eff_fps, tick_rate)
-        return round(max(0.05, fr_ms / max(1.0, base_ms)), 6)
-    return 1.0
+    return max(0.05, resolve_frame_duration_ms(fr, eff_fps, tick_rate) * eff_fps / 1000.0)
 
 
 def build_aseprite_json(anim_json: dict[str, Any], sheet_size: tuple[int, int]) -> dict[str, Any]:
@@ -363,9 +358,7 @@ def build_godot_spriteframes_tres(
 ) -> tuple[str, str]:
     """Build Godot 4 SpriteFrames `.tres` resource text referencing AtlasTexture slices."""
     name = str(anim_json.get("name") or "animation")
-    clip_name = infer_anim_clip_name(name)
-    if anim_json.get("sourceKind") == "imported_sheet" and clip_name == "default" and name:
-        clip_name = re.sub(r"[^A-Za-z0-9_]+", "_", name.strip().lower()).strip("_") or "default"
+    clip_name = str(anim_json.get("clip_name") or name)
     text, _ = build_godot_combined_spriteframes_tres(
         [{"clip_name": clip_name, "sheet_rel_path": sheet_rel_path, "anim_json": anim_json}],
         godot_res_root,
@@ -387,15 +380,16 @@ def build_godot_combined_spriteframes_tres(
     clip_names: list[str] = []
     total_frames = 0
     used_names: set[str] = set()
+    used_resources: set[str] = set()
 
     for idx, clip in enumerate(clips):
         anim_json = clip["anim_json"]
-        raw_clip = str(clip.get("clip_name") or infer_anim_clip_name(str(anim_json.get("name") or "default")))
+        raw_clip = str(clip.get("clip_name") or anim_json.get("name") or "default")
         safe_clip = re.sub(r"[^A-Za-z0-9_]+", "_", raw_clip).strip("_") or f"clip_{idx}"
-        cand_clip = safe_clip
+        cand_clip = raw_clip
         suffix = 2
         while cand_clip in used_names:
-            cand_clip = f"{safe_clip}_{suffix}"
+            cand_clip = f"{raw_clip}_{suffix}"
             suffix += 1
         used_names.add(cand_clip)
         clip_names.append(cand_clip)
@@ -404,14 +398,20 @@ def build_godot_combined_spriteframes_tres(
         sheet_res = f"{godot_res_root.rstrip('/')}/{str(clip['sheet_rel_path']).lstrip('/')}"
         ext_lines.append(f'[ext_resource type="Texture2D" path="{sheet_res}" id="{ext_id}"]')
 
-        sub_prefix = f"AtlasTexture_{cand_clip}"
+        resource_id = safe_clip
+        suffix = 2
+        while resource_id in used_resources:
+            resource_id = f"{safe_clip}_{suffix}"
+            suffix += 1
+        used_resources.add(resource_id)
+        sub_prefix = f"AtlasTexture_{resource_id}"
         entry = _append_clip_atlas_entries(anim_json, ext_id, sub_prefix, sub_lines, cand_clip)
         total_frames += entry["frame_count"]
         anim_blocks.append(
             "{\n"
             f'"frames": [{entry["frames_block"]}],\n'
             f'"loop": {entry["loop_str"]},\n'
-            f'"name": &"{entry["clip_name"]}",\n'
+            f'"name": &{json.dumps(entry["clip_name"], ensure_ascii=False)},\n'
             f'"speed": {entry["fps"]:.1f}\n'
             "}"
         )
@@ -436,6 +436,62 @@ def _format_coord(val: float) -> str:
     return f"{val:.1f}"
 
 
+def _painted_rows(path: Path, metadata=None):
+    """Exclusive bottom of the half-opaque silhouette in untrimmed cell coordinates."""
+    from PIL import Image
+    with Image.open(path) as im:
+        alpha = im.convert("RGBA").getchannel("A").point(lambda v: 255 if v >= 128 else 0)
+    bottoms = []
+    for frame in (metadata or {}).get("frames") or [{}]:
+        x, y = int(frame.get("x", 0)), int(frame.get("y", 0))
+        box = alpha.crop((x, y, x+int(frame.get("w", alpha.width)), y+int(frame.get("h", alpha.height)))).getbbox()
+        bottoms.append(box[3] + int(frame.get("trimY", frame.get("marginTop", 0))) if box else None)
+    return bottoms
+
+
+def painted_bottom(path: Path, metadata=None):
+    return max(filter(None, _painted_rows(path, metadata)), default=None)
+
+
+def godot_grounded_clip(path: Path, metadata, shared_origin=None):
+    """Place AtlasTextures against one scene origin without changing source art."""
+    rows = _painted_rows(path, metadata)
+    contact = max(filter(None, rows), default=None)
+    if (contact is None or metadata.get("anchor", "bottom-center") not in ("bottom-center", "rear-foot")
+            or any(metadata.get(k) is not None for k in ("pivot_x", "pivot_y", "pivotX", "pivotY"))):
+        return metadata, None
+    height = int(metadata.get("cellHeight", 256))
+    origin = contact - height / 2
+    shift = round(shared_origin - origin) if shared_origin is not None else 0
+    # Preserve intentional lifts, jumps and strides. Correct small planted-action jitter only.
+    idle = re.search(r"(?i)(?:^|[_ -])(?:idle|stand)(?:$|[_ -])", str(metadata.get("clip_name") or metadata.get("name")))
+    floor = metadata.get("canonicalFootY")
+    tolerance = max(1, round(height * .012))
+    planted = (metadata.get("action") in ("attack", "ram", "tap")
+               and isinstance(floor, (int, float)) and all(rows)
+               and max(abs(row-floor) for row in rows) <= tolerance
+               and contact - min(rows) <= tolerance)
+    snap = planted or (idle and all(rows) and contact - min(rows) <= 2)
+    frames = []
+    for frame, row in zip(metadata.get("frames", []), rows):
+        dy = shift + (contact - row if snap else 0)
+        if dy:
+            width = int(frame.get("w", metadata.get("cellWidth", 256)))
+            h = int(frame.get("h", height))
+            margin = frame.get("godotMargin") or [
+                int(frame.get("trimX", 0)), int(frame.get("trimY", 0)),
+                max(0, int(frame.get("sourceWidth", width)) - width),
+                max(0, int(frame.get("sourceHeight", h)) - h),
+            ]
+            top = margin[1] + dy
+            # Expand equally on both sides if an untrimmed frame has no spare
+            # padding. Centering cancels the expansion, leaving only dy.
+            pad = max(0, -top, top - margin[3])
+            frame = dict(frame, godotMargin=[margin[0], top + pad, margin[2], margin[3] + 2 * pad])
+        frames.append(frame)
+    return dict(metadata, frames=frames), contact
+
+
 def _resolve_pivot_offset(
     width: int,
     height: int,
@@ -443,13 +499,15 @@ def _resolve_pivot_offset(
     pivot_x: float | None = None,
     pivot_y: float | None = None,
     pad_margin: int = 0,
+    contact_y: int | None = None,
 ) -> tuple[str, str] | None:
     if pivot_x is not None and pivot_y is not None:
         ox = (0.5 - float(pivot_x)) * float(width)
         oy = (0.5 - float(pivot_y)) * float(height)
         return _format_coord(ox), _format_coord(oy)
     if str(anchor or "").strip().lower() in ("bottom-center", "rear-foot"):
-        oy = -(float(height) / 2.0 - float(max(0, int(pad_margin))))
+        contact = height - max(0, int(pad_margin)) if contact_y is None else contact_y
+        oy = height * 0.5 - contact
         return "0", _format_coord(oy)
     return None
 
@@ -466,6 +524,7 @@ def build_godot_character_scene_tscn(
     pivot_y: float | None = None,
     pixel_crisp: bool = False,
     pad_margin: int = 0,
+    contact_y: int | None = None,
 ) -> str:
     """Build Godot 4 AnimatedSprite2D `.tscn` referencing a combined character SpriteFrames resource."""
     return build_godot_animated_scene_tscn(
@@ -478,7 +537,7 @@ def build_godot_character_scene_tscn(
         pivot_x=pivot_x,
         pivot_y=pivot_y,
         pixel_crisp=pixel_crisp,
-        pad_margin=pad_margin,
+        pad_margin=pad_margin, contact_y=contact_y,
     )
 
 
@@ -494,6 +553,7 @@ def build_godot_animated_scene_tscn(
     pivot_y: float | None = None,
     pixel_crisp: bool = False,
     pad_margin: int = 0,
+    contact_y: int | None = None,
 ) -> str:
     """Build Godot 4 AnimatedSprite2D `.tscn` scene referencing a SpriteFrames `.tres` resource."""
     node_name = to_pascal_node_name(name)
@@ -505,11 +565,11 @@ def build_godot_animated_scene_tscn(
         f'[node name="{node_name}" type="AnimatedSprite2D"]',
         *(["texture_filter = 1"] if pixel_crisp else []),
         'sprite_frames = ExtResource("1_frames")',
-        f'animation = &"{clip_name}"',
-        f'autoplay = "{clip_name}"',
+        f'animation = &{json.dumps(clip_name, ensure_ascii=False)}',
+        f'autoplay = {json.dumps(clip_name, ensure_ascii=False)}',
     ]
     w_eff = int(cell_width) if cell_width else int(cell_height)
-    off = _resolve_pivot_offset(w_eff, int(cell_height), anchor, pivot_x=pivot_x, pivot_y=pivot_y, pad_margin=pad_margin)
+    off = _resolve_pivot_offset(w_eff, int(cell_height), anchor, pivot_x=pivot_x, pivot_y=pivot_y, pad_margin=pad_margin, contact_y=contact_y)
     if off is not None:
         lines.append(f"offset = Vector2({off[0]}, {off[1]})")
     lines.append("")
@@ -526,6 +586,7 @@ def build_godot_still_scene_tscn(
     pivot_x: float | None = None,
     pivot_y: float | None = None,
     pixel_crisp: bool = False,
+    contact_y: int | None = None,
 ) -> str:
     """Build Godot 4 Sprite2D `.tscn` scene with normalized pivot or bottom-centered offset."""
     node_name = to_pascal_node_name(name)
@@ -533,7 +594,7 @@ def build_godot_still_scene_tscn(
     sep = "" if root_clean.endswith("://") else "/"
     tex_res = f"{root_clean}{sep}{sprite_rel_path.lstrip('/')}"
     w_eff = int(width) if width else int(height)
-    off = _resolve_pivot_offset(w_eff, int(height), "bottom-center", pivot_x=pivot_x, pivot_y=pivot_y)
+    off = _resolve_pivot_offset(w_eff, int(height), "bottom-center", pivot_x=pivot_x, pivot_y=pivot_y, contact_y=contact_y)
     assert off is not None
     lines = [
         '[gd_scene load_steps=2 format=3]',
@@ -719,13 +780,23 @@ def build_unity_pack_files(
 
     unity_files: list[str] = []
     unity_clips: list[str] = []
+    used_textures: set[str] = set()
+
+    def texture_path(src: Path) -> Path:
+        name = src.name
+        number = 1
+        while name.casefold() in used_textures:
+            number += 1
+            name = f"{src.stem}_{number}{src.suffix}"
+        used_textures.add(name.casefold())
+        return u_tex_dir / name
 
     for sp in sprites_meta:
         rel_src = str(sp.get("file") or "")
         src_p = (pack_dir / rel_src).resolve()
         if not rel_src or not src_p.is_file():
             continue
-        dst_p = u_tex_dir / src_p.name
+        dst_p = texture_path(src_p)
         shutil.copy2(src_p, dst_p)
         with Image.open(dst_p) as sim:
             sw, sh = sim.size
@@ -738,28 +809,36 @@ def build_unity_pack_files(
             frames=[{"x": 0, "y": 0, "w": sw, "h": sh}],
             ppu=100,
             pivot_x=sp_px if sp_px is not None else 0.5,
-            pivot_y=sp_py if sp_py is not None else 0.90,
+            pivot_y=sp_py if sp_py is not None else (painted_bottom(dst_p) or sh*.9)/sh,
             pixel_crisp=pixel_crisp,
             sprite_prefix=str(sp.get("id") or src_p.stem),
         )
-        (u_tex_dir / f"{src_p.name}.meta").write_text(meta_txt, encoding="utf-8")
-        tex_rel = f"{u_root_rel}/Textures/{src_p.name}"
+        (u_tex_dir / f"{dst_p.name}.meta").write_text(meta_txt, encoding="utf-8")
+        tex_rel = f"{u_root_rel}/Textures/{dst_p.name}"
         unity_files.extend([tex_rel, f"{tex_rel}.meta"])
 
     for clip in combined_clips:
-        cname = str(clip.get("clip_name") or "anim")
+        base = re.sub(r"[^A-Za-z0-9_-]+", "_", str(clip.get("clip_name") or "anim")).strip("_") or "anim"
+        cname = base
+        number = 1
+        while cname.casefold() in {n.casefold() for n in unity_clips}:
+            number += 1
+            cname = f"{base}_{number}"
         srel = str(clip.get("sheet_rel_path") or "")
         src_p = (pack_dir / srel).resolve()
         if not srel or not src_p.is_file():
             continue
-        dst_p = u_tex_dir / src_p.name
-        if not dst_p.exists():
-            shutil.copy2(src_p, dst_p)
+        dst_p = texture_path(src_p)
+        shutil.copy2(src_p, dst_p)
         with Image.open(dst_p) as cim:
             sw, sh = cim.size
         aj = clip.get("anim_json") or {}
         frames = aj.get("frames") or []
         aj_px, aj_py = _read_pivot_xy(aj)
+        if aj_py is None and frames and aj.get("anchor", "bottom-center") in ("bottom-center", "rear-foot"):
+            contact = painted_bottom(dst_p, aj)
+            if contact:
+                aj_py = contact / int(aj.get("cellHeight") or frames[0].get("sourceHeight") or frames[0]["h"])
         sguid = engine_integrations.deterministic_guid(f"pack:{slug}:anim:{cname}")
         meta_txt, fids = engine_integrations.build_unity_sprite_meta(
             sguid,
@@ -772,8 +851,8 @@ def build_unity_pack_files(
             pixel_crisp=pixel_crisp,
             sprite_prefix=cname,
         )
-        (u_tex_dir / f"{src_p.name}.meta").write_text(meta_txt, encoding="utf-8")
-        tex_rel = f"{u_root_rel}/Textures/{src_p.name}"
+        (u_tex_dir / f"{dst_p.name}.meta").write_text(meta_txt, encoding="utf-8")
+        tex_rel = f"{u_root_rel}/Textures/{dst_p.name}"
         if tex_rel not in unity_files:
             unity_files.extend([tex_rel, f"{tex_rel}.meta"])
         anim_rel = f"{u_root_rel}/Animations/{cname}.anim"
@@ -790,6 +869,8 @@ def build_unity_pack_files(
         unity_files.append(anim_rel)
         unity_clips.append(cname)
 
+    unity_files.extend(f"{u_root_rel}/Animations/{path}" for path in
+                       engine_integrations.unity_controller(u_anim_dir, slug, unity_clips))
     pascal = engine_integrations.safe_cs_identifier(f"Import_{slug}", "ImportPack")
     cs_rel = f"unity/Assets/Editor/{pascal}.cs"
     (pack_dir / cs_rel).write_text(

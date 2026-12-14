@@ -307,7 +307,8 @@ def test_vfx_material_directional_and_pivot_parity_plus_validator_gates(tmp_path
         "frames": [{"index": 0, "x": 0, "y": 0, "w": 64, "h": 64}, {"index": 1, "x": 64, "y": 0, "w": 64, "h": 64}],
     }), encoding="utf-8")
     t_mat = {"target_type": "job_animation", "source_id": jdir.name, "item_id": "anim:spark"}
-    m_gd = material_maps.export_material_bundle(r, r["packs_root"], t_mat, target_engine="godot4")
+    glow = {"emissive_mode": "color_key", "emissive_color_hex": "#d2783c"}
+    m_gd = material_maps.export_material_bundle(r, r["packs_root"], t_mat, target_engine="godot4", params=glow)
     m_gd_zip = r["packs_root"] / f"{m_gd['pack_id']}.zip"
     assert export_validator.validate_export_pack(m_gd_zip)["valid"] is True
     with zipfile.ZipFile(m_gd_zip, "r") as zf:
@@ -316,7 +317,7 @@ def test_vfx_material_directional_and_pivot_parity_plus_validator_gates(tmp_path
         assert "texture(TEXTURE, UV)" in sh_gd
         assert "hframes = 2" in sc_gd and "vframes = 1" in sc_gd
 
-    m_un = material_maps.export_material_bundle(r, r["packs_root"], t_mat, target_engine="unity")
+    m_un = material_maps.export_material_bundle(r, r["packs_root"], t_mat, target_engine="unity", params=glow)
     m_un_zip = r["packs_root"] / f"{m_un['pack_id']}.zip"
     assert export_validator.validate_export_pack(m_un_zip)["valid"] is True
     with zipfile.ZipFile(m_un_zip, "r") as zf:

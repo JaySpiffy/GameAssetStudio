@@ -5,10 +5,12 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import shutil
+import statistics
 import struct
 import time
 from typing import Any
 import zipfile
+import uuid
 
 from PIL import Image
 
@@ -30,6 +32,25 @@ def _fmt_num(val: float) -> str:
     return str(int(round(val))) if abs(val - round(val)) < 1e-4 else str(round(val, 2))
 
 
+def blob_bounds(atlas: Path, size: int):
+    """Measure solid coverage separately for every exported mask."""
+    bounds = {}
+    with Image.open(atlas) as image:
+        if image.size != (8 * size, 6 * size):
+            raise ValueError("Blob atlas does not match the selected tile size")
+        alpha = image.convert("RGBA").getchannel("A").point(lambda value: 255 if value >= 128 else 0)
+        for mask, (col, row) in world_kit.BLOB_47_COORDS.items():
+            x, y = col * size, row * size
+            box = alpha.crop((x, y, x+size, y+size)).getbbox()
+            if box is None:
+                raise ValueError(f"Blob mask {mask} has no solid pixels")
+            # Ignore antialiasing and isolated tips above the walking surface.
+            columns = [alpha.crop((x+i, y, x+i+1, y+size)).getbbox() for i in range(box[0], box[2])]
+            top = int(statistics.median(c[1] for c in columns if c))
+            bounds[mask] = (box[0], top, box[2], box[3])
+    return bounds
+
+
 def build_godot_tileset_tres(
     res_root: str,
     tile_size: int,
@@ -38,6 +59,7 @@ def build_godot_tileset_tres(
     has_blob: bool = False,
     has_iso: bool = False,
     collision_enabled: bool = True,
+    painted_bounds: dict | None = None,
 ) -> str:
     persp = str(perspective or "top_down").strip().lower()
     ts = int(tile_size)
@@ -129,8 +151,11 @@ def build_godot_tileset_tres(
                     if mask & bflag:
                         blob_lines.append(f"{col}:{row}/0/terrains_peering_bit/{bname} = 0")
                 if persp == "side_scroller" and collision_enabled:
+                    box = painted_bounds[mask] if painted_bounds is not None else (0, 0, ts, ts)
+                    lft, top, right, bottom = [_fmt_num(v - ts/2) for v in box]
                     blob_lines.append(
-                        f"{col}:{row}/0/physics_layer_0/polygon_0/points = PackedVector2Array(-{hw}, -{hh}, {hw}, -{hh}, {hw}, {hh}, -{hw}, {hh})"
+                        f"{col}:{row}/0/physics_layer_0/polygon_0/points = PackedVector2Array("
+                        f"{lft}, {top}, {right}, {top}, {right}, {bottom}, {lft}, {bottom})"
                     )
             if (7, 5) not in seen_cells:
                 blob_lines.append("7:5/0 = 0")
@@ -323,6 +348,8 @@ def _export_godot4_world_files(
             perspective=persp,
             has_blob=has_blob,
             has_iso=has_iso,
+            painted_bounds=(blob_bounds(pack_dir / "textures/tiles/atlas_blob.png", ts)
+                            if has_blob and collision_enabled and persp == "side_scroller" else None),
             collision_enabled=collision_enabled,
         ),
         encoding="utf-8",
@@ -714,7 +741,25 @@ def _export_world_multi_engine(
             with Image.open(dst) as cim:
                 cw, ch = cim.size
             frames: list[dict[str, Any]] | None = None
-            if comp["id"] == "atlas_autotile":
+            if comp["id"] == "atlas_iso":
+                # Unity composites adjacent diamonds independently. Two translucent
+                # edges leave the clear colour visible even when their alphas sum to one.
+                if cw % 4 or ch % 4 or cw != 2*ch:
+                    raise ValueError("Expected a 4 by 4 atlas of 2:1 isometric tiles")
+                from PIL import ImageDraw
+                w,h = cw//4,ch//4
+                frames = [dict(name=f"iso_{i}",x=i%4*w,y=i//4*h,w=w,h=h) for i in range(16)]
+                alpha = Image.new("L",(cw,ch))
+                draw = ImageDraw.Draw(alpha)
+                for fr in frames:
+                    for y in range(h):
+                        inset = abs(2*y+1-h)
+                        draw.line((fr["x"]+inset,fr["y"]+y,fr["x"]+w-1-inset,fr["y"]+y),255)
+                with Image.open(dst) as original:
+                    atlas = original.convert("RGBA")
+                atlas.putalpha(alpha)
+                atlas.save(dst)
+            elif comp["id"] == "atlas_autotile":
                 cols_a = max(1, cw // ts)
                 rows_a = max(1, ch // ts)
                 frames = [
@@ -730,7 +775,7 @@ def _export_world_multi_engine(
                 ppu=ts,
                 pivot_x=float(comp.get("pivot_x") or 0.5),
                 pivot_y=float(comp.get("pivot_y") or 0.5),
-                pixel_crisp=is_px,
+                pixel_crisp=is_px or comp["id"]=="atlas_iso",
                 sprite_prefix=comp["id"],
             )
             (u_tex / f"{src.name}.meta").write_text(meta_txt, encoding="utf-8")
@@ -774,10 +819,20 @@ def export_world_kit_pack(
     if engine not in SUPPORTED_ENGINES:
         raise ValueError(f"Unsupported export target_engine {engine!r}; supported: {SUPPORTED_ENGINES}")
 
+    kdir = world_kit.safe_world_dir(worlds_root, kit_id)
+    def snapshot():
+        # Include the source manifest and each derived atlas in the same read barrier.
+        return {p: (s.st_mtime_ns, s.st_size, s.st_ino) for p in kdir.rglob("*")
+                if p.suffix.lower() in (".png", ".json") for s in [p.stat()]}
+    before = snapshot()
     kit = world_kit.get_world_kit(worlds_root, kit_id)
     if kit is None:
         raise FileNotFoundError(f"Unknown world kit: {kit_id}")
-    kdir = world_kit.safe_world_dir(worlds_root, kit_id)
+    if not approved_only and engine != "generic":
+        states = {c["id"]: c.get("status") for c in kit.get("components", [])}
+        for required in ("tile_primary", "tile_secondary"):
+            if states.get(required) != "ready":
+                raise ValueError(f"{required} is not ready. Retry after terrain generation finishes.")
 
     comps = [c for c in kit.get("components", []) if c.get("status") == "ready"]
     if approved_only:
@@ -797,7 +852,7 @@ def export_world_kit_pack(
 
     slug = world_kit.sanitize_slug(pack_name or f"{kit['id']}_{engine}")[:20].strip("_-") or "world"
     ts_utc = time.strftime("%Y%m%d_%H%M%S", time.gmtime())
-    pack_id = f"{ts_utc}_{slug}"
+    pack_id = f"{ts_utc}_{slug}_{uuid.uuid4().hex[:8]}"
     res_root = export_formats.normalize_godot_res_root(godot_res_root, slug) if engine == "godot4" else None
 
     packs_root.mkdir(parents=True, exist_ok=True)
@@ -808,8 +863,8 @@ def export_world_kit_pack(
     tex_files: list[str] = []
     for comp in comps:
         src = (kdir / comp["file"]).resolve()
-        if not src.is_file():
-            continue
+        if not src.is_file() or not src.is_relative_to(kdir.resolve()):
+            raise ValueError(f"Missing world component {comp['id']}. Retry after generation finishes.")
         subdir = "tiles" if comp["group"] in ("tiles", "atlas") else comp["group"]
         dest_rel = f"textures/{subdir}/{src.name}"
         dest = pack_dir / dest_rel
@@ -817,6 +872,15 @@ def export_world_kit_pack(
         shutil.copy2(src, dest)
         exported_rel_map[comp["id"]] = dest_rel
         tex_files.append(dest_rel)
+        if comp["kind"] == "tile":
+            with Image.open(dest) as tile:
+                preview = Image.new("RGBA", (tile.width*4, tile.height*4))
+                for row in range(4):
+                    for col in range(4):
+                        preview.paste(tile, (col*tile.width, row*tile.height))
+                path = pack_dir / "previews" / ("repeat_" + src.name)
+                path.parent.mkdir(exist_ok=True)
+                preview.save(path)
 
     tile_px = int(kit["tile_size"])
     persp = str(kit.get("perspective") or "top_down").strip().lower()
@@ -962,7 +1026,9 @@ def export_world_kit_pack(
         )
         engine_files.extend(s for s in import_sidecars if s not in engine_files)
 
+    from studio_runtime import model_ledger
     manifest_out = {
+        "model_ledger": model_ledger.derived("world_kit", kit, worlds_root.parent / "studio_jobs", [c["id"] for c in comps if c["id"] in exported_rel_map]),
         "schema_version": 1,
         "pack_id": pack_id,
         "kit_id": kit["id"],
@@ -1025,10 +1091,21 @@ def export_world_kit_pack(
 
     zip_path = packs_root / f"{pack_id}.zip"
     all_files = sorted(p for p in pack_dir.rglob("*") if p.is_file())
-    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        for p in all_files:
-            arc = p.relative_to(pack_dir).as_posix()
-            zf.write(p, arc, compress_type=export_formats.zip_compression_for(arc))
+    from studio_runtime.export_validator import validate_export_pack
+    pending = zip_path.with_suffix(".partial")
+    try:
+        with zipfile.ZipFile(pending, "x", compression=zipfile.ZIP_DEFLATED) as zf:
+            for p in all_files:
+                arc = p.relative_to(pack_dir).as_posix()
+                zf.write(p, arc, compress_type=export_formats.zip_compression_for(arc))
+        check = validate_export_pack(pending)
+        if not check["engine_valid"]:
+            raise ValueError("Incomplete world export: " + "; ".join(check["errors"][:3]))
+        if before != snapshot():
+            raise ValueError("World changed during export. Retry after the current generation finishes.")
+        pending.replace(zip_path)
+    finally:
+        pending.unlink(missing_ok=True)
 
     return {
         "ok": True,

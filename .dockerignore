@@ -16,3 +16,4 @@ review
 .playwright-cli
 *.zip
 *.patch
+docs/evidence

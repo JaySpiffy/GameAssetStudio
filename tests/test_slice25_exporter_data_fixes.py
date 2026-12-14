@@ -242,7 +242,7 @@ def test_godot_canvas_texture_binds_inverted_specular_and_unshaded_emissive_over
     roots = {"jobs_root": jobs_root, "packs_root": packs_root}
     target = {"target_type": "job_still", "source_id": "job_mat", "item_id": "still:stone_shield"}
     res = material_maps.export_material_bundle(
-        roots, packs_root, target, target_engine="godot4", params={"roughness": 0.9}
+        roots, packs_root, target, target_engine="godot4", params={"roughness": 0.9, "emissive_mode": "color_key", "emissive_color_hex": "#64788c"}
     )
     pdir = packs_root / res["pack_id"]
     ct_txt = (pdir / "materials" / "stone_shield_canvas_texture.tres").read_text(encoding="utf-8")
@@ -268,7 +268,8 @@ def test_unity_material_metas_enforce_srgb_texture_zero(tmp_path: Path) -> None:
 
     roots = {"jobs_root": jobs_root, "packs_root": packs_root}
     target = {"target_type": "job_still", "source_id": "job_mat_u", "item_id": "still:relic"}
-    res = material_maps.export_material_bundle(roots, packs_root, target, target_engine="unity")
+    res = material_maps.export_material_bundle(roots, packs_root, target, target_engine="unity",
+                                               params={"emissive_mode": "color_key", "emissive_color_hex": "#c8783c"})
     pdir = packs_root / res["pack_id"] / "unity" / "Assets" / "GameAssetStudio" / "Materials" / "relic"
     for suffix in ("_Normal.png.meta", "_Mask.png.meta", "_Height.png.meta", "_Roughness.png.meta"):
         assert "sRGBTexture: 0" in (pdir / f"relic{suffix}").read_text(encoding="utf-8")

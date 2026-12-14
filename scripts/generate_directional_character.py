@@ -136,10 +136,10 @@ def _resolve_directional_stage_settings(
     cell_size: int,
     tier: str,
     action: str = "walk",
+    quality_tier: str = "",
 ) -> dict[str, Any]:
     """Compute Stage A (turnaround) and Stage B (Wan 2.2) resolutions and frame budgets."""
     is_pbr = (str(tier or "fast8").strip().lower() == "pbr20")
-    csz = int(cell_size or 256)
     act = str(action or "walk").strip().lower()
     if pixel_crisp:
         stage_a_size = 512
@@ -153,6 +153,11 @@ def _resolve_directional_stage_settings(
         wan_frames = 17 if act == "idle" else 25
         wan_shift = 5.0
         px_grid = 0
+    # Older kits coupled Wan to the turnaround tier and pixel checkbox.
+    high_motion = quality_tier == "high20" if quality_tier else is_pbr
+    if quality_tier:
+        wan_size = 640 if high_motion else 480
+        wan_shift = 8.0 if high_motion else wan_shift
     return {
         "stage_a_size": stage_a_size,
         "wan_size": wan_size,
@@ -163,10 +168,10 @@ def _resolve_directional_stage_settings(
         "cfg": 3.5 if is_pbr else 1.0,
         "no_lightning": is_pbr,
         "easy_cache": 0.15 if is_pbr else 0.0,
-        "wan_steps": 20 if is_pbr else 4,
-        "wan_cfg": 3.5 if is_pbr else 1.0,
-        "wan_no_lightning": is_pbr,
-        "wan_easy_cache": 0.15 if is_pbr else 0.0,
+        "wan_steps": 20 if high_motion else 4,
+        "wan_cfg": 3.5 if high_motion else 1.0,
+        "wan_no_lightning": high_motion,
+        "wan_easy_cache": 0.15 if high_motion else 0.0,
     }
 
 
@@ -208,7 +213,9 @@ def run_generation(
     if eff_anim_mode not in directional_character.ALLOWED_ANIM_MODES:
         raise ValueError(f"Unsupported anim_mode {eff_anim_mode!r}; no procedural fallback is permitted")
     eff_procedural_idle = bool(procedural_idle or kit.get("procedural_idle", False))
-    stage_cfg = _resolve_directional_stage_settings(pixel_crisp=is_px, cell_size=csz, tier=tier)
+    target_frames = int(kit.get("target_frames") or 8)
+    stage_args = dict(pixel_crisp=is_px, cell_size=csz, tier=tier, quality_tier=kit.get("quality_tier", ""))
+    stage_cfg = _resolve_directional_stage_settings(**stage_args)
     ref_dim = int(stage_cfg["stage_a_size"])
     ref_inner = int(round(ref_dim * 0.73))
 
@@ -223,6 +230,10 @@ def run_generation(
     eff_job_id = job_id.strip() or f"{ts_utc}_dirchar_{kit['id']}"
     jdir = (JOBS_ROOT / eff_job_id).resolve()
     jdir.mkdir(parents=True, exist_ok=True)
+
+    if kit.get("source_job_id") and src_hero_path.parent.resolve().parent == JOBS_ROOT.resolve():
+        from studio_runtime import model_ledger
+        model_ledger.record_anchor(jdir, JOBS_ROOT / kit["source_job_id"], src_hero_path)
 
     # Prepare #1B1E24 matte ref matching Stage A dimensions for Qwen-Image-Edit conditioning
     ref_matte_path = jdir / "_ref_hero_matte.png"
@@ -658,10 +669,11 @@ def run_generation(
     anims_dir.mkdir(parents=True, exist_ok=True)
     anim_wall_s = 0.0
 
-    gpu_acts = [a for a in acts if eff_anim_mode == "gpu_wan" and not (eff_procedural_idle and a == "idle")]
+    key_mode = eff_anim_mode == "keyframe_sprites"
+    gpu_acts = [a for a in acts if key_mode or (eff_anim_mode == "gpu_wan" and not (eff_procedural_idle and a == "idle"))]
     proc_acts = [a for a in acts if a not in gpu_acts]
 
-    if gpu_acts and eff_anim_mode == "gpu_wan":
+    if gpu_acts:
         base_url = os.environ.get("COMFYUI_URL", studio_cli.DEFAULT_URL).rstrip("/")
         studio_cli.free_comfy_memory(base_url, unload_models=True)
 
@@ -670,7 +682,8 @@ def run_generation(
         pos_suffix, neg_suffix = character_identity.build_identity_anim_prompt_suffix(identity)
         from studio_runtime.animation_motion_review import NON_STRIDING
         motion_body = directional_character.resolve_motion_body(
-            identity, str(kit.get("description") or ""), str(kit.get("name") or "")
+            identity, str(kit.get("description") or ""), str(kit.get("name") or ""),
+            kit.get("motion_body") or "auto"
         )
         body_archetype = motion_body if motion_body in ("quadruped", "flying", "humanoid") else "creature"
         anim_jobs: list[dict[str, Any]] = []
@@ -679,14 +692,16 @@ def run_generation(
 
         idx_counter = 0
         for act in gpu_acts:
-            if motion_body == "humanoid" or (motion_body == "quadruped" and not act.endswith("_to_idle")):
+            if key_mode:
+                motion_tpl = "{facing}, " + act
+            elif motion_body == "humanoid" or (motion_body == "quadruped" and not act.endswith("_to_idle")):
                 motion_tpl = _motion_template(body_archetype, act)
             else:
                 motion_tpl = "{facing}, " + directional_character.motion_action(motion_body, "walk_cycle" if act == "walk" else act)
             loop_flag = act in ("idle", "walk", "run")
             pingpong_flag = act == "idle"
             oneshot = act in ("attack", "hurt", "jump") or ("_to_" in act)
-            act_stage = _resolve_directional_stage_settings(pixel_crisp=is_px, cell_size=csz, tier=tier, action=act)
+            act_stage = _resolve_directional_stage_settings(**stage_args, action=act)
             wan_frames = int(act_stage["wan_frames"])
             for d in unique_anim_dirs:
                 cname = f"{act}_{d}"
@@ -709,9 +724,11 @@ def run_generation(
                     "start": str(kdir / f"assets/directions/dir_{d}.png"),
                     "out": str(jdir_anim),
                     "seed": seed + 2000 + idx_counter * 41,
-                    "animMode": "i2v",
+                    "animMode": "keyframe_sprites" if key_mode else "i2v",
+                    "keyBrief": f"{facing_phrase}. Maintain this facing in every pose.",
+                    "facing": d,
                     "frames": wan_frames,
-                    "targetFrames": 8,
+                    "targetFrames": target_frames,
                     "cols": 4,
                     "cellSize": csz,
                     "fps": fps_val,
@@ -725,7 +742,7 @@ def run_generation(
                     "closeCyclicLoop": act in ("walk", "run"),
                     # The shared Wan worker checks the backend and explicit controls.
                     "anchorWalkLoop": act == "walk" and motion_body == "humanoid",
-                    "motionControl": "auto" if motion_body == "humanoid" else "none",
+                    "motionControl": "auto" if motion_body in ("humanoid","quadruped","multi_legged") else "none",
                     "bodyType": motion_body,
                     "prompt": prompt_txt,
                     "negative": neg_txt,
@@ -736,10 +753,11 @@ def run_generation(
         summary_b_path = summary_out or (jdir / "batch_summary.json")
         manifest_b = {
             "directionalKitId": kit["id"],
+            "projectId": kit.get("project_id"),
             "animDefaults": {
                 "width": stage_cfg["wan_size"],
                 "height": stage_cfg["wan_size"],
-                "targetFrames": 8,
+                "targetFrames": target_frames,
                 "anchor": "bottom-center",
                 "cellSize": csz,
                 "cols": 4,
@@ -760,7 +778,7 @@ def run_generation(
         manifest_b_path.write_text(json.dumps(manifest_b, indent=2), encoding="utf-8")
 
         if anim_jobs:
-            print(f"[DirChar] Stage B: Running Two-Phase Wan 2.2 across {len(anim_jobs)} unique directional clips...", flush=True)
+            print(f"[DirChar] Stage B: {eff_anim_mode} across {len(anim_jobs)} unique directional clips...", flush=True)
             t_anim = time.perf_counter()
             _run_studio_batch([
                 str(manifest_b_path),
@@ -781,7 +799,7 @@ def run_generation(
                 src_gif = jdir_anim / f"{cname}_preview.gif"
                 src_json = jdir_anim / f"{cname}_animation.json"
                 if not src_sheet.is_file() or not src_json.is_file():
-                    raise RuntimeError(f"Wan 2.2 failed to produce clip `{cname}`")
+                    raise RuntimeError(f"Animation worker failed to produce clip `{cname}`")
                 shutil.copy2(src_sheet, anims_dir / f"{cname}_sheet.png")
                 if src_gif.is_file():
                     shutil.copy2(src_gif, anims_dir / f"{cname}_preview.gif")
@@ -794,12 +812,12 @@ def run_generation(
                     "sheet_file": f"assets/animations/{cname}_sheet.png",
                     "gif_file": f"assets/animations/{cname}_preview.gif",
                     "anim_json_file": f"assets/animations/{cname}_animation.json",
-                    "frame_count": int(aj.get("frameCount") or 8),
+                    "frame_count": int(aj.get("frameCount") or target_frames),
                     "fps": int(aj.get("fps") or fps_val),
                     "loop": bool(aj.get("loop", act in ("idle", "walk"))),
                     "cell_width": int(aj.get("cellWidth") or csz),
                     "cell_height": int(aj.get("cellHeight") or csz),
-                    "source_kind": "wan2.2_14b_i2v",
+                    "source_kind": "keyframe_sprites" if key_mode else "wan2.2_14b_i2v",
                     "body_type": motion_body,
                     "motion_contract": ("articulated_aerial" if motion_body in ("flying", "floating") else
                                         "articulated_locomotion" if act in ("walk", "run") and motion_body not in NON_STRIDING else
@@ -830,7 +848,7 @@ def run_generation(
                     "sheet_file": f"assets/animations/{mir_cname}_sheet.png",
                     "gif_file": f"assets/animations/{mir_cname}_preview.gif",
                     "anim_json_file": f"assets/animations/{mir_cname}_animation.json",
-                    "frame_count": int(mir_aj.get("frameCount") or 8),
+                    "frame_count": int(mir_aj.get("frameCount") or target_frames),
                     "fps": int(mir_aj.get("fps") or fps_val),
                     "loop": bool(mir_aj.get("loop", act in ("idle", "walk"))),
                     "cell_width": int(mir_aj.get("cellWidth") or csz),
@@ -859,7 +877,7 @@ def run_generation(
                     clip_name=cname,
                     action=act,
                     direction=d,
-                    frame_count=8,
+                    frame_count=target_frames,
                     cell_size=csz,
                     fps=fps_val,
                     pixel_crisp=is_px,
@@ -954,7 +972,7 @@ def main() -> int:
     ap.add_argument("--only-directions", default="", help="Comma-separated directions to regenerate (e.g. n,nw)")
     ap.add_argument("--seed", type=int, default=21101)
     ap.add_argument("--tier", choices=["fast8", "pbr20"], default="fast8")
-    ap.add_argument("--anim-mode", choices=["auto", "gpu_wan", "fast_procedural"], default="auto")
+    ap.add_argument("--anim-mode", choices=["auto", "gpu_wan", "fast_procedural", "keyframe_sprites"], default="auto")
     ap.add_argument("--procedural-idle", action="store_true", help="Keep idle animations procedural even when anim-mode is gpu_wan")
     ap.add_argument("--stage-only", choices=["all", "a", "b"], default="all", help="Run full kit (all), Stage A turnarounds only (a), or Stage B animations only (b)")
     ap.add_argument("--job-id", default="")

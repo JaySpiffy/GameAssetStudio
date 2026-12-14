@@ -333,6 +333,7 @@ def test_p0_4_unity_urp2d_shader_meta_emissive_passes_and_validator(tmp_path: Pa
         r["packs_root"],
         {"target_type": "job_still", "source_id": "mat_job", "item_id": "still:crystal"},
         target_engine="unity",
+        params={"emissive_mode": "color_key", "emissive_color_hex": "#466eaf"},
     )
     zip_p = r["packs_root"] / f"{res['pack_id']}.zip"
     v_ok = export_validator.validate_export_pack(zip_p)
@@ -624,7 +625,7 @@ async def test_dogfood_high_medium_blockers_2_3_4_7_8_10_12_14_15_16(
         assert an_manifest["loop"] is False and an_manifest["pingpong"] is False
         assert an_manifest["chainedFlf2v"] is False and an_manifest["returnToStart"] is False
 
-        # export_character_pack maps walk_cycle -> "walk" and deduplicates godot_files (#12)
+        # export_character_pack preserves the user clip name and deduplicates godot_files (#12)
         r_ecp = await client.post("/api/export_character_pack", json={
             "characterName": "dungeon_knight",
             "sources": [{"jobId": jdir.name}, {"jobId": walk_jid}],
@@ -632,7 +633,7 @@ async def test_dogfood_high_medium_blockers_2_3_4_7_8_10_12_14_15_16(
         })
         assert r_ecp.status == 200
         d_ecp = await r_ecp.json()
-        assert "walk" in d_ecp["clip_names"]
+        assert "hero_walk_walk_cycle" in d_ecp["clip_names"]
         assert len(d_ecp["godot_files"]) == len(set(d_ecp["godot_files"]))
 
         # /api/job_assets returns log_tail and MCP get_job_status forwards it

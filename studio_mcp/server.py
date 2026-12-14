@@ -23,7 +23,7 @@ from studio_runtime.log_summary import _redact_log_line, readable_log_tail
 STUDIO_URL = os.environ.get("GAME_ASSET_STUDIO_URL", "http://127.0.0.1:8190").rstrip("/")
 HTTP_TIMEOUT = float(os.environ.get("GAME_ASSET_STUDIO_TIMEOUT", "300"))
 SERVER_NAME = "game-asset-studio"
-SERVER_VERSION = "1.3.0"
+SERVER_VERSION = "1.3.1"
 SUPPORTED_PROTOCOL_VERSIONS = {"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"}
 _CONN_LOCAL = threading.local()
 _KEEPALIVE_MAX_IDLE_S = 25.0
@@ -297,6 +297,8 @@ TOOLS: list[dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {
+                "export_size": {"type": "integer", "minimum": 64, "maximum": 2048, "description": "Override the profile cutout size."},
+                "export_sizes": {"type": "object", "additionalProperties": {"type": "integer", "minimum": 64, "maximum": 2048}, "description": "Per-item cutout sizes by prompt name."},
                 "prompts": {
                     "oneOf": [
                         {"type": "string"},
@@ -553,14 +555,20 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "animate_sprite",
-        "description": "Queue a Wan 2.2 14B sprite-sheet animation job (4-48 frames with move-aware defaults) from an existing transparent cutout still. For 2-keyframe FLF2V pass end_job_id/end_file; for longer 20-48f fighting combos or multi-beat supers pass ordered keyframes (1-6 target poses chained seamlessly via FLF2V).",
+        "description": "Use keyframe_sprites for 4–6 anchor-guided Qwen poses, or repair an existing sheet by setting operation=reroll or span and source_file to the sheet PNG. Default: queue a Wan 2.2 14B sprite-sheet animation job (4-48 frames with move-aware defaults) from an existing transparent cutout still. For 2-keyframe FLF2V pass end_job_id/end_file; for longer 20-48f fighting combos or multi-beat supers pass ordered keyframes (1-6 target poses chained seamlessly via FLF2V).",
         "inputSchema": {
             "type": "object",
             "properties": {
+                "animation_mode": {"type":"string","enum":["fluid_video","keyframe_sprites"]},
+                "key_action": {"type":"string","enum":["walk","run","attack","tap","ram","jump","land","hurt","idle"]},
+                "operation": {"type":"string","enum":["generate","reroll","span"],"description":"Repair creates a separate job in the same project. Select a sheet PNG and confirm its neighbouring endpoint frames before submitting a span."},
+                "start_frame": {"type":"integer","minimum":0,"description":"Zero-based frame to reroll or first damaged frame."},
+                "end_frame": {"type":"integer","minimum":0,"description":"Last damaged frame, inclusive."},
                 "source_job_id": {"type": "string"},
                 "source_file": {"type": "string", "description": "Still PNG filename inside source_job_id, e.g. ember_fox_concept_nvfp4_s9801_rgba_384.png"},
                 "end_job_id": {"type": "string", "description": "Optional job_id holding target end keyframe (defaults to source_job_id)."},
                 "end_file": {"type": "string", "description": "Optional target keyframe PNG filename (e.g. attack_pose or defeated puddle) for FLF2V 2-keyframe animation."},
+                "allow_identical_poses": {"type": "boolean", "default": False, "description": "Confirm a repeated start/end pose after the movement warning."},
                 "keyframes": {
                     "type": "array",
                     "minItems": 1,
@@ -593,10 +601,10 @@ TOOLS: list[dict[str, Any]] = [
                 "pixel_art_grid": {"type": "integer", "minimum": 0, "maximum": 256, "description": "Optional pixel-art downsampling grid per frame (0 disables, or e.g. 64/96/128)."},
                 "pixel_colors": {"type": "integer", "minimum": 8, "maximum": 256, "description": "Palette color limit when pixel_art_grid > 0 (default 48)."},
                 "loop_mode": {"type": "string", "enum": ["auto", "pingpong", "forward_loop"], "default": "auto"},
-                "quality_tier": {"type": "string", "enum": ["lightning4", "pixel_high", "high20"], "default": "lightning4", "description": "lightning4 (512px 4-step fast), pixel_high (512px 16-step CFG 3.5 pixel-art tuned, ~2x faster than high20), or high20 (640px 20-step full precision)."},
+                "quality_tier": {"type": "string", "enum": ["lightning4", "pixel_high", "high20", "fast480"], "default": "lightning4", "description": "lightning4 (512px 4-step fast), pixel_high (512px 16-step CFG 3.5 pixel-art tuned, ~2x faster than high20), or high20 (640px 20-step full precision)."},
                 "easy_cache": {"type": "number", "minimum": 0.0, "maximum": 0.5, "description": "Optional Wan 2.2 EasyCache threshold override (0.0 disables)."},
                 "body_type": _MOTION_BODY,
-                "motion_control": {"type": "string", "enum": ["auto", "fun_control", "vace", "none"], "default": "auto", "description": "Pose-guided Wan 2.2 Fun-Control mode (auto engages Two-Phase Fun-Control for bipedal actions and skips non-humanoid quadrupeds)."},
+                "motion_control": {"type": "string", "enum": ["auto", "fun_control", "vace", "none"], "default": "auto", "description": "Auto uses fitted Fun Control for supported bipeds and four-legged walkers. Set none to request unguided video."},
                 "custom_pose_joints": {"type": "object", "description": "Optional single custom COCO-18/13-joint [x, y] dictionary from the interactive pose doll to drive Fun-Control/VACE motion."},
                 "custom_pose_keyframes": {
                     "type": "array",
@@ -648,6 +656,7 @@ TOOLS: list[dict[str, Any]] = [
                             "source_file": {"type": "string"},
                             "end_job_id": {"type": "string"},
                             "end_file": {"type": "string"},
+                            "allow_identical_poses": {"type": "boolean", "default": False, "description": "Confirm a repeated start/end pose after the movement warning."},
                             "keyframes": {
                                 "type": "array",
                                 "minItems": 1,
@@ -697,7 +706,7 @@ TOOLS: list[dict[str, Any]] = [
                 "pixel_art_grid": {"type": "integer", "minimum": 0, "maximum": 256},
                 "pixel_colors": {"type": "integer", "minimum": 8, "maximum": 256},
                 "loop_mode": {"type": "string", "enum": ["auto", "pingpong", "forward_loop"]},
-                "quality_tier": {"type": "string", "enum": ["lightning4", "pixel_high", "high20"], "default": "pixel_high"},
+                "quality_tier": {"type": "string", "enum": ["lightning4", "pixel_high", "high20", "fast480"], "default": "pixel_high"},
                 "body_type": _MOTION_BODY,
                 "motion_control": {"type": "string", "enum": ["auto", "fun_control", "vace", "none"], "default": "auto"},
                 "easy_cache": {"type": "number", "minimum": 0.0, "maximum": 0.5},
@@ -724,6 +733,7 @@ TOOLS: list[dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {
+                "wrap_backdrops": {"type": "boolean", "description": "Repair horizontal wrap on full-bleed backdrops in the exported copy. Keep the original if the seam check still fails."},
                 "job_id": {"type": "string"},
                 "asset_ids": {"type": "array", "items": {"type": "string"}},
                 "approved_only": {"type": "boolean", "default": False},
@@ -901,7 +911,7 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "manage_queue",
-        "description": "Inspect, pause, resume, cancel active job, or remove a queued job from the persistent FIFO queue.",
+        "description": "Inspect, pause, resume, cancel active job, or remove a queued job from the persistent queue. Positions follow worker dispatch order.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1325,6 +1335,7 @@ TOOLS: list[dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {
+                "retry_failed": {"type": "boolean", "description": "Retry failed kit IDs in this project with their original settings. Skip successes."},
                 "kits": {
                     "type": "array",
                     "minItems": 1,
@@ -2128,7 +2139,7 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "apply_pixel_art_edit",
-        "description": "Apply native pixel drawing (pixels, lines, rects, ellipses, flood fill, X/Y symmetry), palette swaps, Bayer/Floyd-Steinberg dithering, 4/8-neighbor outlines, tone curves, or ops.fill_interior_holes (restores dark enclosed cutouts automatically) with Version History. Accepts canvas_png_b64 or host-local canvas_file_path.",
+        "description": "Use ops.palette_remap with a map of source to target hex colours and ops.remap_tolerance in RGB units. Apply native pixel drawing (pixels, lines, rects, ellipses, flood fill, X/Y symmetry), palette swaps, Bayer/Floyd-Steinberg dithering, 4/8-neighbor outlines, tone curves, or ops.fill_interior_holes (restores dark enclosed cutouts automatically) with Version History. Accepts canvas_png_b64 or host-local canvas_file_path.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -2300,7 +2311,7 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "generate_directional_character",
-        "description": "Create a 2/4/8-direction character turnaround and directional clips. gpu_wan requests generated motion; default fast_procedural is whole-sprite preview motion, not articulated animation. Review identity, equipment and contacts before game use.",
+        "description": "Create a 2/4/8-direction character turnaround and directional clips. Set anim_mode=keyframe_sprites and target_frames=4 or 6 for Qwen poses. gpu_wan requests generated motion; default fast_procedural is whole-sprite preview motion, not articulated animation. Review identity, equipment and contacts before game use.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -2316,9 +2327,12 @@ TOOLS: list[dict[str, Any]] = [
                 "auto_mirror": {"type": "boolean", "description": "When omitted, automatically disables mirroring for asymmetric/handed gear."},
                 "reuse_hero_for_dir": {"type": "boolean", "default": True},
                 "hero_facing": {"type": "string", "enum": ["s", "se", "e", "ne", "n", "nw", "w", "sw"], "default": "e"},
-                "anim_mode": {"type": "string", "enum": ["gpu_wan", "fast_procedural"], "default": "fast_procedural"},
-                "cell_size": {"type": "integer", "minimum": 64, "maximum": 384, "default": 256},
+                "anim_mode": {"type": "string", "enum": ["gpu_wan", "fast_procedural", "keyframe_sprites"], "default": "fast_procedural"},
+                "body_type": {"type":"string","enum":["auto","humanoid","quadruped","multi_legged"]},
+                "cell_size": {"type": "integer", "minimum": 64, "maximum": 512, "default": 256},
                 "fps": {"type": "integer", "minimum": 4, "maximum": 30, "default": 12},
+                "quality_tier": {"type": "string", "enum": ["fast480", "high20"], "description": "Wan motion only. fast480 uses 480px and 4 steps. high20 uses 640px and 20 steps. Omit to follow legacy turnaround settings."},
+                "target_frames": {"type": "integer", "minimum": 4, "maximum": 48, "default": 8},
                 "pixel_crisp": {"type": "boolean", "default": False},
                 "generate_gpu": {"type": "boolean", "default": True},
                 "tier": {"type": "string", "enum": ["fast8", "pbr20"], "default": "fast8"},
@@ -2362,9 +2376,11 @@ TOOLS: list[dict[str, Any]] = [
                 "auto_mirror": {"type": "boolean"},
                 "reuse_hero_for_dir": {"type": "boolean", "default": True},
                 "hero_facing": {"type": "string", "enum": ["s", "se", "e", "ne", "n", "nw", "w", "sw"], "default": "e"},
-                "anim_mode": {"type": "string", "enum": ["gpu_wan", "fast_procedural"], "default": "gpu_wan"},
-                "cell_size": {"type": "integer", "minimum": 64, "maximum": 384, "default": 256},
+                "anim_mode": {"type": "string", "enum": ["gpu_wan", "fast_procedural", "keyframe_sprites"], "default": "gpu_wan"},
+                "cell_size": {"type": "integer", "minimum": 64, "maximum": 512, "default": 256},
                 "fps": {"type": "integer", "minimum": 4, "maximum": 30, "default": 12},
+                "quality_tier": {"type": "string", "enum": ["fast480", "high20"], "description": "Wan motion only. fast480 uses 480px and 4 steps. high20 uses 640px and 20 steps. Omit to follow legacy turnaround settings."},
+                "target_frames": {"type": "integer", "minimum": 4, "maximum": 48, "default": 8},
                 "pixel_crisp": {"type": "boolean", "default": False},
                 "generate_gpu": {"type": "boolean", "default": True},
                 "tier": {"type": "string", "enum": ["fast8", "pbr20"], "default": "fast8"},
@@ -2384,7 +2400,7 @@ TOOLS: list[dict[str, Any]] = [
                 "direction": {"type": "string", "enum": ["s", "se", "e", "ne", "n", "nw", "w", "sw"]},
                 "seed": {"type": "integer", "default": 21701},
                 "tier": {"type": "string", "enum": ["fast8", "pbr20"], "default": "fast8"},
-                "anim_mode": {"type": "string", "enum": ["gpu_wan", "fast_procedural"]},
+                "anim_mode": {"type": "string", "enum": ["gpu_wan", "fast_procedural", "keyframe_sprites"]},
             },
             "required": ["kit_id", "direction"],
             "additionalProperties": False,
@@ -2601,7 +2617,7 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "generate_material_maps",
-        "description": "Generate and save non-destructive sidecar 2D Normal, Height, Emissive, and Roughness maps plus a Blinn-Phong lit preview for any asset target.",
+        "description": "Generate and save non-destructive sidecar 2D Normal, Height, Emissive, and Roughness maps plus a Blinn-Phong lit preview for any asset target. Set params.emissive_mode to auto_glow, luminance, saturation_bright, color_key or off. Use off for wood and color_key for a narrow glow.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -2904,6 +2920,9 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
             "autoReroll": int(args.get("auto_reroll") if args.get("auto_reroll") is not None else 1),
             "confirmLargeBatch": bool(args.get("confirm_large_batch", False)),
         }
+        for key in ("export_size", "export_sizes"):
+            if args.get(key) is not None:
+                payload[key] = args[key]
         if args.get("batch_size") is not None:
             payload["batchSize"] = int(args["batch_size"])
         if args.get("project_id"):
@@ -3305,6 +3324,10 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
 
     if name == "animate_sprite":
         src_jid = str(args["source_job_id"]).strip()
+        if args.get("operation") in ("span","reroll"):
+            repair = {k:args[k] for k in ("operation","start_frame","end_frame","seed","prompt","project_id") if k in args}
+            repair.update(source_job_id=src_jid,animation=str(args["source_file"]).removesuffix("_sheet.png"))
+            return _http_json("/api/run/animate/repair",method="POST",body=repair)
         payload = {
             "sourceJobId": src_jid,
             "sourceFile": str(args["source_file"]).strip(),
@@ -3313,9 +3336,15 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
             "seed": int(args.get("seed") if args.get("seed") is not None else 9701),
             "jobName": str(args.get("job_name") or ""),
         }
+        if args.get("animation_mode"):
+            payload["animationMode"] = str(args["animation_mode"])
+        if args.get("key_action"):
+            payload["keyAction"] = str(args["key_action"])
         if args.get("end_file"):
             payload["endFile"] = str(args["end_file"]).strip()
             payload["endJobId"] = str(args.get("end_job_id") or src_jid).strip()
+            if args.get("allow_identical_poses") is True:
+                payload["allowIdenticalPoses"] = True
         if args.get("keyframes"):
             payload["keyframes"] = _normalize_keyframes(args["keyframes"], src_jid)
         if "return_to_start" in args and args["return_to_start"] is not None:
@@ -3387,6 +3416,8 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
             if it.get("end_file"):
                 entry["endFile"] = str(it["end_file"]).strip()
                 entry["endJobId"] = str(it.get("end_job_id") or it_src_jid).strip()
+                if it.get("allow_identical_poses") is True:
+                    entry["allowIdenticalPoses"] = True
             if it.get("keyframes"):
                 entry["keyframes"] = _normalize_keyframes(it["keyframes"], it_src_jid)
             if "return_to_start" in it and it["return_to_start"] is not None:
@@ -3637,6 +3668,8 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
             "trimAtlas": bool(args.get("trim_atlas", False)),
             "powerOfTwo": bool(args.get("power_of_two", False)),
         }
+        if args.get("wrap_backdrops"):
+            payload["wrapBackdrops"] = True
         if "pixel_crisp" in args and args["pixel_crisp"] is not None:
             payload["pixelCrisp"] = bool(args["pixel_crisp"])
         if t_eng:
@@ -4003,6 +4036,8 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
                     kentry[pk] = bool(k[ak])
             kits_out.append(kentry)
         payload: dict[str, Any] = {"kits": kits_out}
+        if args.get("retry_failed"):
+            payload["retryFailed"] = True
         if args.get("project_id"):
             payload["projectId"] = str(args["project_id"]).strip()
         if args.get("tier"):
@@ -4357,6 +4392,7 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
             "reuseHeroForDir": bool(args.get("reuse_hero_for_dir", True)),
             "heroFacing": str(args.get("hero_facing") or "e").strip().lower(),
             "animMode": str(args.get("anim_mode") or "fast_procedural").strip().lower(),
+            "bodyType": str(args.get("body_type") or "auto"),
             "cellSize": int(args.get("cell_size") if args.get("cell_size") is not None else 256),
             "fps": int(args.get("fps") if args.get("fps") is not None else 12),
             "pixelCrisp": bool(args.get("pixel_crisp", False)),
@@ -4364,6 +4400,10 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
             "tier": str(args.get("tier") or "fast8").strip().lower(),
             "seed": int(args.get("seed") if args.get("seed") is not None else 21101),
         }
+        if args.get("quality_tier"):
+            payload["qualityTier"] = str(args["quality_tier"]).strip().lower()
+        if args.get("target_frames") is not None:
+            payload["targetFrames"] = int(args["target_frames"])
         if args.get("auto_mirror") is not None:
             payload["autoMirror"] = bool(args["auto_mirror"])
         if args.get("kit_id"):
@@ -4416,6 +4456,10 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
             "tier": str(args.get("tier") or "fast8").strip().lower(),
             "seed": int(args.get("seed") if args.get("seed") is not None else 21101),
         }
+        if args.get("quality_tier"):
+            payload["qualityTier"] = str(args["quality_tier"]).strip().lower()
+        if args.get("target_frames") is not None:
+            payload["targetFrames"] = int(args["target_frames"])
         if args.get("project_id"):
             payload["projectId"] = str(args["project_id"]).strip()
         if args.get("auto_mirror") is not None:

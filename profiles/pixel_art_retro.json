@@ -2,7 +2,7 @@
   "profileName": "pixel_art_retro",
   "assetCategory": "character",
   "anchor": "bottom-center",
-  "description": "Clean 2D game sprite automatically downsampled to a crisp nearest-neighbor pixel-art grid with limited palette.",
+  "description": "Chunky 64px retro pixel-art with a limited palette and nearest-neighbor scaling. For hand-painted or HD-2D sprites, choose a full-detail profile with the pixel grid off.",
   "mode": "concept",
   "quant": "nvfp4",
   "noLightning": true,

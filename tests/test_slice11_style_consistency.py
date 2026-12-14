@@ -355,7 +355,7 @@ def test_slice18_dogfooding_vfx_world_tile_scoping_and_outline_exclusion(tmp_pat
         assert dc["reference_paths"] == []
         assert "cel-shaded" in dc["positive_prefix"]
         # Neither VFX nor world tiles get hijacked by project-wide still palette phrase (Dogfood #23)
-        assert "unified color palette emphasizing" not in dc["positive_suffix"]
+        assert "project colours for ambient light and accents only" not in dc["positive_suffix"]
     d_tile = style_guide.compile_style_directives(proj_loaded, asset_category="world_tile", roots=roots)
     assert "strictly flat 90-degree orthographic top-down seamless repeating ground surface texture" in d_tile["positive_suffix"]
 

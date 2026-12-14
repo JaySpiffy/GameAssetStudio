@@ -63,12 +63,12 @@ def test_style_guide_character_edit_suppresses_recolor_directives() -> None:
     d_char = style_guide.compile_style_directives(proj, asset_category="character")
     assert d_char["active"] is True
     assert "lighting: dramatic neon purple" in d_char["positive_suffix"]
-    assert "unified color palette emphasizing" in d_char["positive_suffix"]
+    assert "project colours for ambient light and accents only" in d_char["positive_suffix"]
 
     d_edit = style_guide.compile_style_directives(proj, asset_category="character_edit")
     assert d_edit["active"] is True
     assert "lighting:" not in d_edit["positive_suffix"]
-    assert "unified color palette emphasizing" not in d_edit["positive_suffix"]
+    assert "project colours for ambient light and accents only" not in d_edit["positive_suffix"]
     assert "without recoloring" in d_edit["positive_suffix"]
     assert d_edit["outline_ops"]["outline_px"] == 1
     assert "topless, second person" in d_edit["negative_append"]

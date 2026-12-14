@@ -69,12 +69,12 @@ def test_build_godot_4_resources_and_scenes() -> None:
         "animations/iron_boar_attack_sheet.png",
         "res://assets/boar",
     )
-    assert clip == "attack"
+    assert clip == "iron_boar_attack"
     assert '[gd_resource type="SpriteFrames" load_steps=6 format=3]' in tres
     assert 'path="res://assets/boar/animations/iron_boar_attack_sheet.png"' in tres
     assert 'region = Rect2(768, 0, 256, 256)' in tres
     assert '"loop": false,' in tres
-    assert '"name": &"attack",' in tres
+    assert '"name": &"iron_boar_attack",' in tres
 
     anim_tscn = export_formats.build_godot_animated_scene_tscn(
         "iron_boar_attack",
@@ -85,7 +85,7 @@ def test_build_godot_4_resources_and_scenes() -> None:
     )
     assert '[gd_scene load_steps=2 format=3]' in anim_tscn
     assert '[node name="IronBoarAttack" type="AnimatedSprite2D"]' in anim_tscn
-    assert 'autoplay = "attack"' in anim_tscn
+    assert 'autoplay = "iron_boar_attack"' in anim_tscn
     assert "offset = Vector2(0, -128)" in anim_tscn
 
     still_tscn = export_formats.build_godot_still_scene_tscn(

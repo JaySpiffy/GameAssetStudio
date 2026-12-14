@@ -246,15 +246,18 @@ def test_run_job_qa_sync_caches_and_forces_recompute(tmp_path: Path) -> None:
 
     # Mutate cached qa_report.json score slightly to prove cache hit when file mtime unchanged
     cached = json.loads((job_dir / "qa_report.json").read_text(encoding="utf-8"))
-    cached["assets"]["still:boar"]["qa_score"] = 97
+    cached["assets"]["still:boar"]["technical_checks"]["score"] = 97
+    cached["assets"]["still:boar"]["qa_score"] = 97  # previous format leaked this value
     (job_dir / "qa_report.json").write_text(json.dumps(cached), encoding="utf-8")
 
     rep2 = asset_qa.run_job_qa_sync(job_dir, assets, force=False)
-    assert rep2["assets"]["still:boar"]["qa_score"] == 97
+    assert rep2["assets"]["still:boar"]["technical_checks"]["score"] == 97
+    assert rep2["assets"]["still:boar"]["qa_score"] is None
     assert rep2["summary"]["updated_at"] != ""
 
     rep3 = asset_qa.run_job_qa_sync(job_dir, assets, force=True)
-    assert rep3["assets"]["still:boar"]["qa_score"] == 100
+    assert rep3["assets"]["still:boar"]["technical_checks"]["score"] == 100
+    assert rep3["assets"]["still:boar"]["qa_score"] is None
     assert rep3["summary"]["updated_at"] != t1
 
 

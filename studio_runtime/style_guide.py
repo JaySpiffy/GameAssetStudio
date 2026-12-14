@@ -48,7 +48,7 @@ ALLOWED_OUTLINE_MODES = ("outer", "rim_light", "auto_dark")
 _CUTOUT_OUTLINE_CATEGORIES = {"still", "character", "character_edit", "directional", "world_prop", "ui_icon", "portrait"}
 _CUTOUT_SCENERY_SAFE_CATEGORIES = {"still", "item", "world_prop", "directional", "character", "character_edit", "vfx", "ui_icon", "portrait"}
 _PROPORTION_CATEGORIES = {"still", "character", "character_edit", "directional"}
-_SCENE_CAMERA_CATEGORIES = {"still", "character", "character_edit", "directional", "world_tile", "world_prop", "world_backdrop"}
+_SCENE_CAMERA_CATEGORIES = {"item", "still", "character", "character_edit", "directional", "world_tile", "world_prop", "world_backdrop"}
 
 _PORTRAIT_PROMPT_RE = re.compile(
     r"\b(?:portraits?|headshots?|busts?|close[- ]?up\s+faces?|head\s+and\s+shoulders?)\b",
@@ -596,7 +596,7 @@ def compile_style_directives(
     ]
     palette_phrases: list[str] = []
     seen_ph: set[str] = set()
-    for hx in raw_palette[:6]:
+    for hx in raw_palette:
         ph = hex_to_color_phrase(hx)
         if ph not in seen_ph:
             seen_ph.add(ph)
@@ -623,7 +623,9 @@ def compile_style_directives(
         world_persp = _PERSP_WORLD_MAP.get(proj_persp, "top_down")
         eff_tile_persp = "top_down"
 
+    prop_camera = cat in ("world_prop", "item")
     has_any_rule = any([
+        prop_camera and bool(camera_override or project.get("perspective") in _PERSP_PROMPT_MAP),
         bool(sg["art_direction"]),
         bool(sg["lighting"]),
         bool(sg["proportions"]),
@@ -712,7 +714,11 @@ def compile_style_directives(
                 suffix_parts.append(f"proportions: {prop_text}")
         subj_rules = sg.get("subject_rules") if isinstance(sg.get("subject_rules"), dict) else {}
         if eff_scope and eff_scope in subj_rules and str(subj_rules[eff_scope]).strip():
-            suffix_parts.append(str(subj_rules[eff_scope]).strip())
+            subject_rule = str(subj_rules[eff_scope]).strip()
+            if is_portrait:
+                subject_rule = re.sub(r"(?i)\b(?:complete figure|full[- ]body|head to toe)\b", "", subject_rule).strip(" ,.")
+            if subject_rule and not (eff_scope == "creature" and re.search(r"(?i)\b(automaton|mechanical|walking furnace)\b", subject_prompt)):
+                suffix_parts.append(subject_rule)
         if cat == "character_edit":
             suffix_parts.append(
                 "strictly preserve the exact color palette, skin tone, shading brightness, and lighting of image1 without recoloring"
@@ -749,13 +755,27 @@ def compile_style_directives(
                 pass  # world_tile already enforces strict 90-degree flat orthographic projection above
             elif sg["camera_notes"]:
                 suffix_parts.append(sg["camera_notes"])
-            elif proj_persp in _PERSP_PROMPT_MAP and cat == "still":
+            elif prop_camera and proj_persp == "top_down":
+                prefix_parts.insert(0,"Bird’s-eye view from directly above, nearly overhead. The broad top face dominates the image, with only a narrow strip of front wall along the bottom")
+                suffix_parts.append("top-down RPG game prop, camera looking down from 55 degrees above the ground, entire top surface visible, foreshortened sides, no horizon")
+            elif proj_persp in _PERSP_PROMPT_MAP and (cat == "still" or prop_camera):
                 suffix_parts.append(_PERSP_PROMPT_MAP[proj_persp])
         if palette_phrases and cat not in ("world_tile", "vfx", "character_edit"):
-            suffix_parts.append(f"unified color palette emphasizing {', '.join(palette_phrases[:4])}")
+            suffix_parts.append("project colours for ambient light and accents only: " + ", ".join(palette_phrases)
+                                + ". Respect the specified local colours of skin, hair, clothing and materials")
 
     neg_parts: list[str] = []
+    if active and prop_camera and proj_persp == "top_down":
+        composition = (subject_prompt or "") + " " + (camera_override or sg["camera_notes"] or "")
+        if re.search(r"horizontal (?:long |front )?(?:edges?|planks?)|screen[- ]parallel|square to front", composition, re.I):
+            prefix_parts.insert(0, "Straight rectangular top viewed from high above, camera aligned squarely with the front. "
+                                "Long front and back edges run perfectly horizontal from left to right. Only top and front visible")
+            neg_parts.append("yaw, rotated furniture, diagonal edges, isometric diamond, visible side panels, vanishing point")
+        if re.search(r"\b(shelves|shelf|bookcase|cabinet)\b", subject_prompt or "", re.I):
+            prefix_parts.insert(0, "One solid freestanding furniture unit with continuous side supports, shelves and base. Contents rest on attached shelves")
     if active:
+        if prop_camera and proj_persp == "top_down" and not (camera_override or sg["camera_notes"]):
+            neg_parts.append("low camera angle, eye-level view, worm's-eye view, front-only elevation")
         if sg["negative_guardrails"]:
             neg_parts.append(sg["negative_guardrails"])
         if cat in ("still", "item", "world_prop"):
@@ -1508,3 +1528,149 @@ def analyze_project_consistency(
         "assets": assets_report,
         "recommendations": recs,
     }
+
+
+def is_identity_edit(brief: str) -> bool:
+    return bool(re.search(r"(?i)\b(same|rotate|turn|portrait|view|flip|change only|recolou?r)\b", brief))
+
+
+def reference_edit_prompt(brief: str, source: Path, scope: str = "", anchor_brief: str = "") -> str:
+    """An identity edit has its own art direction in the pixels of image 1."""
+    portrait = bool(_PORTRAIT_PROMPT_RE.search(brief))
+    revision = bool(re.search(r"(?i)\b(?:change|repaint|replace|retint|recolou?r|modify|remove|add)\b", brief))
+    if revision and not portrait:
+        return (brief + " Edit only the requested parts of Image 1. Keep every other region, "
+                "including the outline, pose, expression, proportions and accessories exactly unchanged.")
+    constraints = []
+    if portrait:
+        # Avoid a second full-body instruction from a pasted character sheet.
+        brief = re.sub(r"(?i)[,;]\s*[^,;.]*\b(?:boots|shoes|trousers|feet|legs)\b[^,;.]*", "", brief)
+        constraints.append("Close bust crop. The shoulders span the frame and the bottom edge cuts through the chest")
+    if scope.lower() not in {"creature", "environment", "object", "prop"}:
+        constraints.append("Same person, original skin and hair tones. Match the garment cut, fastenings, hems and layers")
+    else:
+        brief = re.sub(r"(?i)\bcharacter\b", "sculpted assembly", brief)
+        if anchor_brief and re.search(r"(?i)\b(automaton|mechanical|walking furnace|machine)\b", anchor_brief):
+            # Keep construction clauses but discard the old camera and backdrop.
+            parts = [p.strip() for p in re.split(r"[.!?]", anchor_brief)
+                     if re.search(r"(?i)\b(automaton|mechanical|machine|furnace|panels|vents|bellows)\b", p)
+                     and not re.search(r"(?i)\b(facing|profile|view|background|stance)\b", p)]
+            if parts:
+                description = construction_brief(". ".join(parts))[:480]
+                view = re.split(r"(?i)\.\s*(?:preserve|keep)\b", brief, maxsplit=1)[0]
+                view = re.sub(r"(?i)face and feet", "front surface and supports", view)
+                return (f"{view}. Match this exact painted mechanical prop from Image 1. "
+                        f"Complete parts list: {description}. Only the listed components, attached in their "
+                        "original places. Match the original width to height ratio and colours. "
+                        "One isolated assembly on flat light grey.")
+        constraints.append("Rotate the existing object as one rigid assembly. Same number of components, joints and supports")
+    with Image.open(source) as src:
+        img = src.convert("RGBA")
+        img = img.crop(img.getbbox()).resize((96, 144))
+        sample = np.array(img)
+    if not portrait:
+        chunk = sample[42:102]
+        rgb = chunk[:, :, :3][chunk[:, :, 3] > 192]
+        if len(rgb) < 16:
+            return " ".join([brief.strip(), *constraints])
+        med = np.median(rgb, axis=0)
+        h, s, v = colorsys.rgb_to_hsv(*(med / 255))
+        if s < .29:
+            tone = "charcoal grey" if v < .45 else "neutral grey" if v < .8 else "ivory"
+        else:
+            tone = ("red", "burnt orange", "gold", "olive", "green", "jade", "teal",
+                    "blue", "navy", "purple", "magenta", "crimson")[round(h * 12) % 12]
+        if np.mean(np.max(abs(rgb-med), axis=1) < 48) >= .38:
+            constraints.append(f"Preserve the {tone} material in the middle section with the same saturation")
+    return " ".join([brief.strip(), "Preserve Image 1 colours, geometry and brushwork exactly.", ". ".join(constraints) + "."])
+
+
+def surface_brief(text: str, *, perspective: str = "") -> str:
+    """Translate construction shorthand only inside texture requests."""
+    text = re.sub(r"(?i)\bcap(?:stone)?s?\b", "uppermost horizontal course of masonry", text)
+    if re.search(r"(?i)\b(water|ripples?|pool)\b", text):
+        text = re.sub(r"(?i)\b(?:swimming )?pool\b", "continuous water surface", text)
+        side_view = perspective == "side_scroller" or re.search(r"(?i)from the side|side view|side elevation", text)
+        view = "in side elevation" if side_view else "viewed directly from above"
+        return (f"Close-up of a large expanse of open water {view}. " + text
+                + ". Soft irregular horizontal strokes of reflected light on liquid, uninterrupted "
+                  "from edge to edge. The entire image is water.")
+    return "Continuous material texture filling the entire image edge to edge. " + text
+
+
+def construction_brief(text: str) -> str:
+    """For mechanical assemblies express comparisons as shapes, preserving named parts."""
+    if not re.search(r"(?i)\b(automaton|automata|mechanical|robot)\b", text):
+        return text
+    text = re.sub(r"(?i)\bbeetle[- ](?:like )?automaton\b", "oval armoured automaton", text)
+    text = re.sub(r"(?i)\bteapot shell\b", "continuous ceramic shell", text)
+    return re.sub(r"(?i)\blike a folded door\b", "with an angular folded silhouette", text)
+
+
+def colour_only_request(text):
+    return bool(re.search(r"(?i)\b(?:colou?r[- ]only|recolou?r only|(?:change|edit|replace) only (?:the )?colou?r)\b", text))
+
+
+def _pigment_transfer(src, dst, valid, target_hex):
+    """Vote for a coherent source pigment using aligned changes, then shade the source."""
+    from scipy import ndimage
+    x, y = (np.asarray(im.convert("HSV"), dtype=np.float32) for im in (src, dst))
+    a, b = (np.asarray(im, dtype=np.float32)[:, :, :3] for im in (src, dst))
+    change = np.linalg.norm(a-b, axis=2)
+    vote = valid & (change >= 28) & (x[:,:,1] >= 85) & (x[:,:,2] >= 48)
+    goal = None
+    if target_hex:
+        goal = np.asarray(Image.new("RGB",(1,1),target_hex), dtype=float)[0,0]
+        vote &= np.linalg.norm(b-goal, axis=2) + 5 < np.linalg.norm(a-goal, axis=2)
+    if vote.sum() < max(12,valid.sum()*.02):
+        return None
+    def dist(h, centre):
+        return abs((h-centre+128)%256-128)
+    votes = np.bincount(x[:,:,0][vote].astype(int), minlength=256)
+    peak = int(sum(np.roll(votes,i) for i in range(-3,4)).argmax())
+    seeds = vote & (dist(x[:,:,0], peak)<=5)
+    pigment = np.median(x[seeds], axis=0)
+    family = ((dist(x[:,:,0],peak)<=6) & (x[:,:,1]>=max(80,pigment[1]-55))
+              & (x[:,:,2]>=max(30,pigment[2]*.25)) & (np.asarray(src)[:,:,3]>=100))
+    labels,_ = ndimage.label(family,structure=np.ones((3,3)))
+    area = np.bincount(labels.ravel())
+    support = np.bincount(labels[seeds],minlength=len(area))
+    keep = (support >= max(8,valid.sum()*.002)) & (support >= .24*area)
+    keep[0] = False
+    mask=keep[labels]
+    if not valid.sum()*.02 <= mask.sum() <= valid.sum()*.60:
+        return None
+    base = np.median(a[mask & (x[:,:,2] >= np.median(x[:,:,2][mask]))],axis=0)
+    if goal is None:
+        goal = np.median(b[mask & seeds],axis=0)
+    result = np.array(src)
+    result[:,:,:3][mask] = np.clip(a[mask]+goal-base,0,255).round().astype(np.uint8)
+    return Image.fromarray(result)
+
+
+def limit_colour_revision(original, candidate, target_hex=None):
+    """Use a generated recolour as a hue suggestion on the original silhouette.
+
+    Restrict transfer to original pigment families that disproportionately
+    overlap the new colour. Leave ambiguous or unregistered edits for review.
+    """
+    src = original.convert("RGBA")
+    dst = candidate.convert("RGBA")
+    if dst.size != src.size:
+        return None
+    a, b = np.asarray(src)[:, :, 3], np.asarray(dst)[:, :, 3]
+    # Register a modest shift in the proposed cutout before voting on hues.
+    from scipy import signal
+    cross = signal.fftconvolve((a >= 100).astype(float), (b[::-1, ::-1] >= 100).astype(float))
+    y0, x0 = np.unravel_index(cross.argmax(), cross.shape)
+    dx, dy = int(x0 + 1 - src.width), int(y0 + 1 - src.height)
+    if abs(dx) > src.width * .10 or abs(dy) > src.height * .10:
+        return None
+    shifted = Image.new("RGBA", src.size)
+    shifted.paste(dst, (dx, dy))
+    dst = shifted
+    b = np.asarray(dst)[:, :, 3]
+    valid = (a >= 100) & (b >= 100)
+    if valid.sum() < .60 * ((a >= 100) | (b >= 100)).sum() or valid.sum() < 64:
+        return None
+    return _pigment_transfer(src, dst, valid, target_hex)

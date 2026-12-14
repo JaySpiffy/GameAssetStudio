@@ -126,7 +126,7 @@ def test_directional_wan_uses_serial_cutout_and_one_ground_pivot(tmp_path,monkey
         assert all(not item['pingpong'] for item in manifest['animations'] if item['action']=='walk')
         for item in manifest['animations']:
             assert item['anchorWalkLoop'] == (item['action'] == 'walk' and body == 'humanoid')
-            assert item['motionControl'] == ('auto' if body == 'humanoid' else 'none')
+            assert item['motionControl'] == ('auto' if body in ('humanoid','quadruped','multi_legged') else 'none')
             assert item['bodyType'] == body
         raise Captured()
     monkeypatch.setattr(gen,'_run_studio_batch',capture)

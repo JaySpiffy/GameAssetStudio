@@ -184,6 +184,7 @@ def run_generation(
     anim_mode: str = "auto",
     procedural_idle: bool = False,
     stage_only: str = "all",
+    resume_digest: str = "",
     job_id: str = "",
     summary_out: Path | None = None,
 ) -> dict[str, Any]:
@@ -214,6 +215,11 @@ def run_generation(
         raise ValueError(f"Unsupported anim_mode {eff_anim_mode!r}; no procedural fallback is permitted")
     eff_procedural_idle = bool(procedural_idle or kit.get("procedural_idle", False))
     target_frames = int(kit.get("target_frames") or 8)
+    # Qwen edits the turnaround even when Wan will animate the result.
+    if kit.get("quality_tier") == "high20" or kit.get("turnaround_tier") == "pbr20":
+        tier = "pbr20"
+    if eff_anim_mode == "keyframe_sprites" and tier == "pbr20":
+        kit["quality_tier"] = "high20"
     stage_args = dict(pixel_crisp=is_px, cell_size=csz, tier=tier, quality_tier=kit.get("quality_tier", ""))
     stage_cfg = _resolve_directional_stage_settings(**stage_args)
     ref_dim = int(stage_cfg["stage_a_size"])
@@ -262,8 +268,25 @@ def run_generation(
     else:
         gen_dirs = all_gen_dirs
     affected_dirs = only_dir_set | set(mirror_map) if only_dir_set else set(directions)
+    lock = kit.get("camera_lock","")
+    overhead = "straight-down" in lock or lock in ("overhead","overhead_90_character")
+    lateral = {"e":"w","w":"e"}.get(hf)
+    if overhead:
+        gen_dirs, mirror_map = [], {}
+        affected_dirs = only_dir_set or set(directions)
+    elif kit.get("symmetric") and lateral in directions and hf in directions:
+        gen_dirs = [d for d in gen_dirs if d != lateral]
+        mirror_map[lateral] = hf
+
+    def view_reference(d):
+        if d != lateral:
+            return ref_matte_path
+        file = jdir / f"_mirror_reference_{d}.png"
+        matte_canvas.transpose(Image.Transpose.FLIP_LEFT_RIGHT).convert("RGB").save(file)
+        return file
+
     dir_prompts, neg_prompt = directional_character.build_directional_turnaround_prompts(
-        identity, gen_dirs, text_hint=str(kit.get("description") or "")
+        identity, gen_dirs, text_hint=str(kit.get("description") or ""), camera_lock=lock
     )
 
     proj = projects.get_project(PROJECTS_ROOT, str(kit.get("project_id") or "")) if kit.get("project_id") else None
@@ -276,13 +299,22 @@ def run_generation(
         "ui_kits_root": UI_KITS_ROOT,
         "dir_kits_root": DIR_ROOT,
     }
-    d_dir = style_guide.compile_style_directives(proj, asset_category="directional", roots=sg_roots)
-    if d_dir["active"]:
+    d_dir = style_guide.compile_style_directives(proj, asset_category="directional", roots=sg_roots,
+                                                 camera_override=lock)
+    if lock and not d_dir["active"]:
+        dir_prompts = {d: lock + ". " + prompt for d, prompt in dir_prompts.items()}
+    if d_dir["active"] and not overhead:
         for kd in list(dir_prompts.keys()):
             dir_prompts[kd], neg_prompt = style_guide.inject_style_into_prompt(
                 dir_prompts[kd], neg_prompt, d_dir, using_style_refs=False
             )
 
+    if lateral in gen_dirs:
+        side = "left" if lateral=="w" else "right"
+        dir_prompts[lateral] = (f"Strict lateral profile facing screen {side}, exactly as image 1 already faces. "
+                                "Preserve silhouette, headgear, visor, head colours and body proportions. "
+                                "Refine only asymmetric costume details and screen upper-left light. "
+                                "Single isolated sprite on flat #1B1E24 matte. "+str(kit.get("description") or ""))
     t0 = time.perf_counter()
     turnaround_wall_s = float((kit.get("gpu_timings") or {}).get("turnaround_wall_s") or 0.0)
     if st_mode == "b":
@@ -293,6 +325,17 @@ def run_generation(
                 raise FileNotFoundError(f"stage_only='b' requires existing directional sprite: {dp}")
             with Image.open(dp) as dim:
                 dir_imgs[d] = dim.convert("RGBA")
+        from studio_runtime import visual_review
+        review = visual_review.turnaround(dir_imgs,overhead=overhead,hero=hf)
+        if resume_digest and resume_digest != review["digest"]:
+            raise ValueError("Views changed since review. Review the current turnaround.")
+        # Coalesced requests always have a persisted Stage A. Existing pre-gate
+        # kits can still run an explicitly requested animation-only pass.
+        if kit.get("turnaround_review") and (review["hold"] or kit["turnaround_review"].get("hold")) and not resume_digest:
+            if summary_out is not None:
+                summary_out.write_text(json.dumps(dict(stage="review", turnaround_review=review)))
+            return kit
+        kit["turnaround_review"] = dict(review, hold=False, reviewed=bool(resume_digest))
         updated_dirs = list(kit.get("directions") or [])
         if not updated_dirs:
             updated_dirs = [
@@ -316,7 +359,7 @@ def run_generation(
                     "name": f"{kit['id']}_dir_{d}",
                     "out": str(jdir),
                     "seed": seed + idx * 101,
-                    "ref1": str(ref_matte_path),
+                    "ref1": str(view_reference(d)),
                     "heroRef": str(src_hero_path),
                     "poseRole": d,
                     "prompt": dir_prompts[d],
@@ -381,6 +424,8 @@ def run_generation(
             if d not in affected_dirs:
                 with Image.open(existing_p) as ex_im:
                     raw_dir_imgs[d] = ex_im.convert("RGBA")
+            elif overhead:
+                raw_dir_imgs[d] = spr
             elif reuse_hero and d == hf and d not in only_dir_set:
                 with Image.open(src_hero_path) as him:
                     raw_dir_imgs[d] = him.convert("RGBA")
@@ -404,7 +449,7 @@ def run_generation(
         # Creature views sometimes come back facing the opposite diagonal (head on the wrong side); flip those.
         _kept = {d for d in raw_dir_imgs if only_dir_set and d not in only_dir_set}
         _ref_dir = hf if (reuse_hero and hf in raw_dir_imgs) else None
-        _flipped = directional_character.correct_creature_facing(
+        _flipped = [] if overhead else directional_character.correct_creature_facing(
             raw_dir_imgs,
             directional_character.infer_body_archetype(identity, str(kit.get("description") or "")),
             reference_dir=_ref_dir,
@@ -412,7 +457,11 @@ def run_generation(
         )
         if _flipped:
             print(f"[DirChar] Facing auto-corrected (mirrored) for {_flipped}", flush=True)
-        if only_dir_set and _kept:
+        if overhead:
+            dir_imgs = directional_character.planar_views(spr,hf,directions,csz)
+            dir_imgs.update({d:raw_dir_imgs[d] for d in _kept})
+            _norm_meta = {}
+        elif only_dir_set and _kept:
             # Match the already published scale. Repacking existing cells changes
             # their alpha edges, foot position and sometimes even the outline.
             heights = [directional_character.measure_core_body_box(raw_dir_imgs[d])["core_h"] for d in _kept]
@@ -441,7 +490,7 @@ def run_generation(
             dir_imgs[d].save(comparison_root / f"dir_{d}.png", "PNG")
 
         hero_replaced = False
-        if gen_dirs and len(directions) >= 4:
+        if gen_dirs and len(directions) >= 4 and not overhead:
             adj_pairs = list(zip(directions, directions[1:]))
             adj_pairs.append((directions[-1], directions[0]))
             neighbors_of: dict[str, list[str]] = {d: [] for d in directions}
@@ -595,6 +644,25 @@ def run_generation(
                 for d_mir, d_src in mirror_map.items():
                     dir_imgs[d_mir] = directional_character.mirror_sprite_horizontal(dir_imgs[d_src])
 
+        from studio_runtime import visual_review
+        import hashlib
+        rejected = {}
+        if lateral in gen_dirs and visual_review.lost_head_identity(spr,dir_imgs[lateral]):
+            candidate = jdir / f"rejected_head_{lateral}.png"
+            dir_imgs[lateral].save(candidate)
+            rejected[lateral] = {"reason":"head_identity_drift","candidate":candidate.name,"retained_previous":False}
+            prior = kdir / f"assets/directions/dir_{lateral}.png"
+            # An explicit request to break a linked mirror must not restore the mirror.
+            if prior.is_file() and only_dir_set and not previous.get(lateral,{}).get("source_kind","").startswith("mirrored_"):
+                with Image.open(prior) as original:
+                    good = original.convert("RGBA")
+                if not visual_review.lost_head_identity(spr,good):
+                    dir_imgs[lateral] = good
+                    rejected[lateral]["retained_previous"] = True
+                    affected_dirs.discard(lateral)
+        operation = ("planar_overhead_relight" if overhead else
+                     "pure_mirror" if lateral in mirror_map else
+                     "mirror_conditioned" if lateral in gen_dirs else "")
         updated_dirs = []
         outline_ops_dir = d_dir.get("outline_ops") or {}
         opx_dir = int(outline_ops_dir.get("outline_px") or 0)
@@ -604,7 +672,7 @@ def run_generation(
                 updated_dirs.append(previous.get(d) or {"direction": d, "file": rel, "width": csz,
                                                         "height": csz, "status": "ready"})
                 continue
-            if opx_dir > 0:
+            if opx_dir > 0 and not overhead:
                 import numpy as _np  # noqa: PLC0415
                 arr_d = _np.asarray(dir_imgs[d].convert("RGBA"), dtype=_np.uint8)
                 arr_d = refinement._apply_outline_rgba(
@@ -618,26 +686,48 @@ def run_generation(
             updated_dirs.append({
                 "direction": d,
                 "file": rel,
-                "source_kind": f"mirrored_{mirror_map[d]}" if d in mirror_map else ("gpu_edit_from_hero" if (hero_replaced and d == hf) else ("hero" if (reuse_hero and d == hf and d not in gen_dirs) else "gpu_edit")),
+                "source_kind": operation if overhead else f"mirrored_{mirror_map[d]}" if d in mirror_map else ("gpu_edit_from_hero" if (hero_replaced and d == hf) else ("hero" if (reuse_hero and d == hf and d not in gen_dirs) else "gpu_edit")),
                 "width": csz,
                 "height": csz,
                 "status": "ready",
             })
 
+        if operation:
+            receipt = dict(operation=operation, source_facing=hf, rejected=rejected,
+                           anchor_sha256=hashlib.sha256(src_hero_path.read_bytes()).hexdigest(),
+                           directions={d:hashlib.sha256((kdir/f"assets/directions/dir_{d}.png").read_bytes()).hexdigest()
+                                       for d in directions})
+            (jdir/"view_operation.json").write_text(json.dumps(receipt,indent=2), encoding="utf8")
         strip = directional_character.build_turnaround_sheet(dir_imgs, directions, csz)
         strip_rel = "assets/turnaround_sheet.png"
         directional_character._save_png_atomic(strip, kdir / strip_rel)
 
-        if st_mode == "a":
+        from studio_runtime import visual_review
+        review = visual_review.turnaround(dir_imgs,overhead=overhead,hero=hf)
+        if rejected:
+            review["rejected_candidates"] = rejected
+            if not rejected[lateral]["retained_previous"]:
+                review["flags"].setdefault(lateral,["head_identity_drift"])
+                review["hold"] = True
+        if affected_dirs:
+            kit.update(review_state="pending", approval_source=None, review_updated_by=None, review_updated_at=None)
+        if kit.get("review_before_motion"):
+            review["hold"] = True
+        review["hold"] |= bool(kit.get("turnaround_review", {}).get("hold"))
+        kit["turnaround_review"] = review
+        if review["hold"]:
+            kit["clips"] = [c for c in kit.get("clips",[]) if c.get("direction") not in affected_dirs]
+            kit["qa_summary"] = None
+        if st_mode == "a" or review["hold"]:
             if summary_out is not None:
                 summary_out.write_text(
-                    json.dumps({"ok": True, "stage": "a", "kit_id": kit["id"], "turnaround_wall_s": turnaround_wall_s}, indent=2),
+                    json.dumps({"ok": True, "stage": "a", "turnaround_review": review, "kit_id": kit["id"], "turnaround_wall_s": turnaround_wall_s}, indent=2),
                     encoding="utf-8",
                 )
             kit["anim_mode"] = eff_anim_mode
             kit["directions"] = updated_dirs
             kit["turnaround_sheet_file"] = strip_rel
-            kit["status"] = "stage_a_ready"
+            kit["status"] = "turnaround_review" if review["hold"] else "stage_a_ready"
             gen_jobs = list(kit.get("generation_jobs") or [])
             if eff_job_id not in gen_jobs:
                 gen_jobs.append(eff_job_id)
@@ -705,7 +795,7 @@ def run_generation(
             wan_frames = int(act_stage["wan_frames"])
             for d in unique_anim_dirs:
                 cname = f"{act}_{d}"
-                facing_phrase = _FACING_LABEL.get(d, f"facing {d}")
+                facing_phrase = directional_character.overhead_prompt(d) if overhead else _FACING_LABEL.get(d, f"facing {d}")
                 prompt_txt = (
                     f"Locked static camera on uniform solid #1B1E24 matte background, "
                     f"2D game {body_archetype} sprite executing {motion_tpl.format(facing=facing_phrase)}{pos_suffix}"
@@ -726,7 +816,7 @@ def run_generation(
                     "seed": seed + 2000 + idx_counter * 41,
                     "animMode": "keyframe_sprites" if key_mode else "i2v",
                     "keyBrief": f"{facing_phrase}. Maintain this facing in every pose.",
-                    "facing": d,
+                    "facing": d, "overhead": overhead,
                     "frames": wan_frames,
                     "targetFrames": target_frames,
                     "cols": 4,
@@ -974,6 +1064,7 @@ def main() -> int:
     ap.add_argument("--tier", choices=["fast8", "pbr20"], default="fast8")
     ap.add_argument("--anim-mode", choices=["auto", "gpu_wan", "fast_procedural", "keyframe_sprites"], default="auto")
     ap.add_argument("--procedural-idle", action="store_true", help="Keep idle animations procedural even when anim-mode is gpu_wan")
+    ap.add_argument("--resume-digest", default="")
     ap.add_argument("--stage-only", choices=["all", "a", "b"], default="all", help="Run full kit (all), Stage A turnarounds only (a), or Stage B animations only (b)")
     ap.add_argument("--job-id", default="")
     ap.add_argument("--summary-out", type=Path, default=None)
@@ -987,6 +1078,7 @@ def main() -> int:
         anim_mode=args.anim_mode,
         procedural_idle=bool(args.procedural_idle),
         stage_only=args.stage_only,
+        resume_digest=args.resume_digest,
         job_id=args.job_id,
         summary_out=args.summary_out,
     )

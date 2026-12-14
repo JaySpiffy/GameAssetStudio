@@ -327,6 +327,15 @@ def _cpu_thread_count() -> int:
     return threads
 
 
+def preflight_cpu_cutout():
+    """Release cache ownership without invalidating references held by active calls."""
+    with _SESSION_LOCK:
+        _CACHED_SESSIONS.clear()
+        _CPU_FALLBACK_SESSIONS.clear()
+    gc.collect()
+    _check_cpu_headroom()
+
+
 def _check_cpu_headroom(cgroup: Path = Path("/sys/fs/cgroup")) -> None:
     """Avoid a known CPU cutout OOM in a memory-constrained container."""
     try:
@@ -353,7 +362,7 @@ def _session_options(*, cpu: bool) -> dict:
     options.use_deterministic_compute = True
     threads = _cpu_thread_count()
     if cpu:
-        _check_cpu_headroom()
+        preflight_cpu_cutout()
         # Do not retain the largest temporary buffers across CPU frames.
         options.enable_cpu_mem_arena = False
         options.enable_mem_pattern = False
@@ -704,6 +713,7 @@ def export_clean_sprite(
         "export_size": export_size,
         "pixel_art_grid": pixel_art_grid,
         "foreground_pct": round(fg_pct, 2),
+        "top_edge_alpha_pixels": int(np.count_nonzero(raw_alpha_u8[0]>=128)),
         "clipped_edges": clipped_edges,
         "edge_clipped": bool(clipped_edges),
     }

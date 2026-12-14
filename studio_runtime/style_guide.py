@@ -625,7 +625,8 @@ def compile_style_directives(
 
     prop_camera = cat in ("world_prop", "item")
     has_any_rule = any([
-        prop_camera and bool(camera_override or project.get("perspective") in _PERSP_PROMPT_MAP),
+        (prop_camera or cat in {"still", "character", "directional"}) and not is_portrait
+        and bool(camera_override or project.get("perspective") in _PERSP_PROMPT_MAP),
         bool(sg["art_direction"]),
         bool(sg["lighting"]),
         bool(sg["proportions"]),
@@ -679,7 +680,7 @@ def compile_style_directives(
     prefix_parts: list[str] = []
     suffix_parts: list[str] = []
     if active:
-        if sg["art_direction"] and cat not in ("vfx", "world_tile"):
+        if sg["art_direction"] and cat not in ("vfx", "world_tile", "ui_icon", "portrait") and not is_portrait:
             ad_text = sg["art_direction"]
             if cat in _CUTOUT_SCENERY_SAFE_CATEGORIES:
                 ad_text = _sanitize_art_direction_for_cutout(ad_text)
@@ -757,25 +758,27 @@ def compile_style_directives(
                 suffix_parts.append(sg["camera_notes"])
             elif prop_camera and proj_persp == "top_down":
                 prefix_parts.insert(0,"Bird’s-eye view from directly above, nearly overhead. The broad top face dominates the image, with only a narrow strip of front wall along the bottom")
-                suffix_parts.append("top-down RPG game prop, camera looking down from 55 degrees above the ground, entire top surface visible, foreshortened sides, no horizon")
-            elif proj_persp in _PERSP_PROMPT_MAP and (cat == "still" or prop_camera):
+                suffix_parts.append("top-down RPG game prop, camera looking down from 55 degrees above the ground, entire top surface visible, no horizon")
+            elif proj_persp in _PERSP_PROMPT_MAP and (cat in {"still", "character", "directional"} or prop_camera):
                 suffix_parts.append(_PERSP_PROMPT_MAP[proj_persp])
         if palette_phrases and cat not in ("world_tile", "vfx", "character_edit"):
             suffix_parts.append("project colours for ambient light and accents only: " + ", ".join(palette_phrases)
                                 + ". Respect the specified local colours of skin, hair, clothing and materials")
 
     neg_parts: list[str] = []
-    if active and prop_camera and proj_persp == "top_down":
-        composition = (subject_prompt or "") + " " + (camera_override or sg["camera_notes"] or "")
-        if re.search(r"horizontal (?:long |front )?(?:edges?|planks?)|screen[- ]parallel|square to front", composition, re.I):
-            prefix_parts.insert(0, "Straight rectangular top viewed from high above, camera aligned squarely with the front. "
-                                "Long front and back edges run perfectly horizontal from left to right. Only top and front visible")
-            neg_parts.append("yaw, rotated furniture, diagonal edges, isometric diamond, visible side panels, vanishing point")
+    from studio_runtime import camera
+    flat = prop_camera and (camera.flat_camera(camera_override or "") if camera_override else proj_persp == "top_down")
+    if active and flat:
+        prefix_parts.insert(0, camera.front_alignment(subject_prompt))
+        neg_parts.append(camera.FLAT_NEGATIVE)
+        suffix_parts = [camera.clean_facade(part) for part in suffix_parts]
         if re.search(r"\b(shelves|shelf|bookcase|cabinet)\b", subject_prompt or "", re.I):
             prefix_parts.insert(0, "One solid freestanding furniture unit with continuous side supports, shelves and base. Contents rest on attached shelves")
     if active:
-        if prop_camera and proj_persp == "top_down" and not (camera_override or sg["camera_notes"]):
-            neg_parts.append("low camera angle, eye-level view, worm's-eye view, front-only elevation")
+        if prop_camera and proj_persp == "top_down" and not str(camera_override or "").startswith(camera.ANGLES["side"]):
+            neg_parts.append("low camera angle, eye-level view, worm's-eye view")
+            if camera.front_alignment(subject_prompt) != camera.STRAIGHT_FRONT:
+                neg_parts.append("front-only elevation")
         if sg["negative_guardrails"]:
             neg_parts.append(sg["negative_guardrails"])
         if cat in ("still", "item", "world_prop"):
@@ -835,6 +838,7 @@ def compile_style_directives(
         "subject_scope": eff_scope,
         "perspective": world_persp,
         "project_perspective": proj_persp,
+        "flat_front": flat,
         "positive_prefix": ", ".join(p for p in prefix_parts if p),
         "positive_suffix": ", ".join(p for p in suffix_parts if p),
         "negative_append": subject_aware_negatives(", ".join(p for p in neg_parts if p), subject_prompt),
@@ -900,6 +904,9 @@ def inject_style_into_prompt(
     else:
         out_n = n
 
+    if directives.get("flat_front"):
+        from studio_runtime.camera import clean_facade
+        out_p = clean_facade(out_p)
     return out_p, out_n
 
 

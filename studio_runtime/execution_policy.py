@@ -120,7 +120,8 @@ def cuda_arena_options(arena_mib=8192, *, strategy="kSameAsRequested", admission
 
 def arena_board_sample():
     """Read physical used/free separately, including drivers with reserved VRAM."""
-    result = subprocess.run(['nvidia-smi', '--query-gpu=uuid,memory.total,memory.used,memory.free',
+    from studio_runtime.gpu_select import smi_command
+    result = subprocess.run([*smi_command(), '--query-gpu=uuid,memory.total,memory.used,memory.free',
                              '--format=csv,noheader,nounits'], capture_output=True,
                             text=True, timeout=3, check=True)
     lines = result.stdout.strip().splitlines()
@@ -172,7 +173,8 @@ def validate_arena_admission(admission, arena_mib):
 
 def board_sample():
     """Read-only single-board probe; no CUDA context or torch import is created."""
-    result = subprocess.run(['nvidia-smi', '--query-gpu=memory.total,memory.free',
+    from studio_runtime.gpu_select import smi_command
+    result = subprocess.run([*smi_command(), '--query-gpu=memory.total,memory.free',
                              '--format=csv,noheader,nounits'], capture_output=True,
                             text=True, timeout=3, check=True)
     lines = result.stdout.strip().splitlines()

@@ -199,6 +199,6 @@ def test_all_three_skills_cover_hd_and_pixel_tracks() -> None:
     art_skill = (ROOT / "skills" / "2d-game-art-direction" / "SKILL.md").read_text(encoding="utf-8")
     godot_skill = (ROOT / "skills" / "godot4-2d-polish-and-shaders" / "SKILL.md").read_text(encoding="utf-8")
 
-    assert "Track B" in studio_skill and "Hard 2-retry cap" in studio_skill and "cell_size=512" in studio_skill
+    assert "Track B" in studio_skill and "Hard 2-retry cap" not in studio_skill and "2–4 candidate seeds" in studio_skill and "cell_size=512" in studio_skill
     assert "Track B" in art_skill and "1280×720" in art_skill
     assert "Option 1B" in godot_skill and "default_texture_filter = 1" in godot_skill

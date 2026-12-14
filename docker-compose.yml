@@ -12,7 +12,11 @@ services:
     ports:
       - "127.0.0.1:8188:8188"
     shm_size: "16gb"
+    entrypoint: ["python3", "-m", "studio_runtime.gpu_select", "--exec"]
     environment:
+      - PYTHONPATH=/workspace
+      - STUDIO_CUDA_DEVICE=${STUDIO_CUDA_DEVICE:-auto}
+      - CUDA_DEVICE_ORDER=PCI_BUS_ID
       - NVIDIA_VISIBLE_DEVICES=all
       - NVIDIA_DRIVER_CAPABILITIES=compute,utility
       - PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
@@ -21,7 +25,7 @@ services:
         reservations:
           devices:
             - driver: nvidia
-              count: 1
+              count: all
               capabilities: [gpu]
     volumes:
       - game_asset_studio_models:/workspace/ComfyUI/models
@@ -48,7 +52,11 @@ services:
     ports:
       - "127.0.0.1:8190:8190"
     shm_size: "8gb"
+    entrypoint: ["python3", "-m", "studio_runtime.gpu_select", "--exec"]
     environment:
+      - PYTHONPATH=/workspace
+      - STUDIO_CUDA_DEVICE=${STUDIO_CUDA_DEVICE:-auto}
+      - CUDA_DEVICE_ORDER=PCI_BUS_ID
       - COMFYUI_URL=http://comfyui:8188
       - AUDIO_SERVICE_URL=http://studio-audio:8192
       - STUDIO_PORT=8190
@@ -59,7 +67,7 @@ services:
         reservations:
           devices:
             - driver: nvidia
-              count: 1
+              count: all
               capabilities: [gpu]
     volumes:
       - game_asset_studio_models:/workspace/models
@@ -87,7 +95,10 @@ services:
     ports:
       - "127.0.0.1:8192:8192"
     shm_size: "4gb"
+    entrypoint: ["python3", "-m", "studio_runtime.gpu_select", "--exec"]
     environment:
+      - STUDIO_CUDA_DEVICE=${STUDIO_CUDA_DEVICE:-auto}
+      - CUDA_DEVICE_ORDER=PCI_BUS_ID
       - AUDIO_PORT=8192
       - AUDIO_MODELS_DIR=/workspace/models/audio
       - HF_TOKEN=${HF_TOKEN:-}
@@ -99,7 +110,7 @@ services:
         reservations:
           devices:
             - driver: nvidia
-              count: 1
+              count: all
               capabilities: [gpu]
     volumes:
       - game_asset_studio_models:/workspace/models

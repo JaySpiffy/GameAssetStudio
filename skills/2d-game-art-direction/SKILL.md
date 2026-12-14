@@ -1,10 +1,10 @@
 ---
 name: 2d-game-art-direction
 description: >-
-  2D game visual craft, pixel-art cohesion, color-ramp discipline, grounding/shadows, level
-  composition, and anti-AI-slop critique rules. Use alongside game-asset-studio whenever building
-  a 2D game (especially pixel-art RPGs, fighters, platformers, or roguelikes) so finished
-  screenshots look hand-crafted rather than AI-generated.
+  2D game visual craft, painted-HD and pixel-art cohesion, 1x gameplay-scale target locking,
+  family consistency, grounding/shadows, organic level composition, and anti-AI-slop critique rules.
+  Use alongside game-asset-studio whenever building or converting a 2D game so finished screenshots
+  and animations look art-directed rather than AI-generated.
 ---
 
 # 2D Game Art Direction & Anti-AI-Slop Rules
@@ -14,80 +14,82 @@ For Studio-backed work, first check the connected release and capabilities using
 a tool before assuming it is unavailable. These 2D craft rules apply across
 editions; tool availability follows the connected installation.
 
+Every generated sprite, tile, portrait, prop, UI frame, and screenshot must satisfy these **7 visual craft laws**. Passing technical checks (`validate_export_pack` / `QA 100`) never excuses an AI-looking game.
 
-Every generated sprite, tile, backdrop, UI box, and screenshot must satisfy these **6 visual craft laws**. Technical pass rates (`validate_export_pack` / `QA 100`) do NOT excuse an AI-looking game.
+> **Default to Painted HD (Track B) unless retro pixel art is a deliberate creative choice:**
+> - **Track B — Painted HD 2D / 2.5D (Recommended Default):** `1280×720` or `1920×1080` canvas; `768×768` 20-step `pbr20` masters (`noLightning=true`, `pixel_art_grid = 0`); `cell_size = 512` sprite sheets; Linear texture filtering.
+> - **Track A — Deliberate Pixel Art:** `320×180`, `480×270`, or `640×360` integer canvas; Nearest filtering; generate clean isolated masters (`pixel_art_grid = 0`) before consistent grid/palette quantization so small items never collapse into 3-plane isometric mini-dioramas.
 
-> **Pick ONE Visual Track upfront and never mix them:**
-> - **Track A — Pixel Art** (`320×180`, `480×270`, or `640×360`; `default_texture_filter = 0` Nearest)
-> - **Track B — HD Painted / SF4 Ink-and-Paint** (`1280×720+`; `pixel_art_grid = 0`; `default_texture_filter = 1` Linear)
+---
+
+## Law 0 — Lock One Visual Target at `1×` Gameplay Scale & Build Families
+
+1. **Benchmark before prompting:** Inspect real shipped games in the exact genre and camera view first. Describe concrete visual properties (camera pitch, line weight, material brushwork, value contrast, shadow hue) — never substitute a living artist's name for art direction.
+2. **Approve one hero visual target in context:** Generate `2–4` candidate seeds for your lead character and one ground/prop pair, composite them over an actual gameplay background, and judge readability at **`1×` in-game viewport size** before producing the rest of the roster.
+3. **Produce related assets as reference-locked families:** Pin approved visual anchors (`pin_project_style_reference`) and reuse `ref_job_id` / `ref_file` + shared Style Bible rules across cast variants, outfits, portraits, and prop sets. Unlinked one-off prompts drift in head ratio, outline weight, and lighting.
 
 ---
 
 ## Law 1 — Medium Cohesion (Zero "Mixels" or Style Clashes)
 
-Mixing chunky pixel sprites with high-res AI paintings, smooth fonts, or thin vector borders — OR mixing blocky pixel cutouts into an HD painted fighter — is the #1 giveaway of an AI-made game.
+Mixing chunky pixel cutouts with smooth HD paintings, vector web fonts, or inconsistent outline weights is the #1 giveaway of an AI-made game.
 
-- **Track A (Pixel Art):**
-  - Lock **one** native game canvas resolution (`320×180` or `480×270` with `viewport` stretch mode, `default_texture_filter = 0`).
-  - Match backdrop texels (`pixel_art_grid=320|480`, `pixel_colors=24..32`) and UI (`pixel_crisp` + `Silkscreen` font).
-- **Track B (HD Painted / 2.5D Ink-and-Paint):**
-  - Keep **`pixel_art_grid = 0`** across heroes, portraits, props, stages (`1280×720`), VFX (`pixel_crisp=false`), and normal/roughness maps; set `cell_size = 512` for HD sprite sheets.
-  - Pair fighters with clean crisp ink contours, unified shading brightness (avoid shader double-multiplication), and smooth high-res fonts (`Anton` / `Barlow`).
+- **Track B (Painted HD — Default):**
+  - Keep **`pixel_art_grid = 0`** across characters, portraits, props, tiles, backdrops, VFX (`pixel_crisp = false`), and normal/emissive maps; use `cell_size = 512` on animations.
+  - Maintain consistent brush density, unified upper-left lighting direction, clean BiRefNet alpha edges (hover-check against both dark and light grounds), and smooth high-DPI game fonts.
+- **Track A (Pixel Art — Opt-In):**
+  - Lock **one** native game viewport (`320×180` or `480×270`, Nearest filtering) so every sprite pixel equals one screen texel (`zero mixels`).
+  - Match backdrop texel density, `pixel_crisp = true` UI/VFX, and crisp bitmap/pixel fonts (`Silkscreen`).
 
 ---
 
-## Law 2 — Curated Values, Consistent Anatomy & Likeness
+## Law 2 — Consistent Camera Pitch, Anatomy, Wardrobe & Likeness
 
-- **Track A palette discipline:** Pass `pixel_colors=16` to `24` (max `32`) with cool indigo shadows and warm highlights.
-- **Cross-pose proportion lock (critical for crouch / attack / jump):** Fit sprites by canonical head-to-heel landmarks and stable pixels-per-head, NEVER shrinking a character into their crouched bounding box so they look like a smaller person! Never rotate a standing PNG to fake a sweep.
-- **Likeness, age & costume fidelity:** Keep faces, age, hairstyles, and signature props consistent between portraits, standing idles, and active moves (never invent unrequested glasses or drop signature belt/costume motifs). Review all cast portraits side-by-side at HUD and cut-in sizes before approval.
-- **High figure-ground separation & readable hits:** Ensure limbs, faces, and impact VFX pop clearly against the stage without giant opaque explosions burying the fighters.
-- **Avoid prompt traps:** Keep every prompt free of negative tokens (`"NO tail"`, `"no glasses"`); put exclusions strictly in negative prompts / `negative_guardrails`.
+- **Camera lock discipline:** Never mix front-elevation side-view props, `40–55°` top-down RPG furniture (`0°` front-on yaw, two visible planes only — flat top + horizontal front face), `45°` isometric diamond props, and `90°` straight-down overhead units (crown + shoulders only, face/legs occluded) inside the same scene. Reject diagonal furniture drift immediately.
+- **Cross-pose proportion & equipment lock:** Fit animation frames by canonical head-to-heel scale and sole baseline (`sole_y`) — never shrink a crouching or jumping character into a smaller person, and reject frames where satchels, scarves, capes, blades, or extra limbs appear/vanish across poses or directions.
+- **Dialogue portrait fidelity:** Generate dialogue busts from an approved character anchor (`character_portrait` with `ref_job_id` / `ref_file` framed to head-and-shoulders) so face, skin tone, headwear, and collar match the in-world sprite across all expression states.
+- **Avoid negative-word prompt traps:** Never write `"NO tail"`, `"no face"`, or `"no glasses"` in positive prompts (encoders attend to the noun and paint it anyway); put exclusions strictly in negative prompts / `negative_guardrails`.
 
 ---
 
 ## Law 3 — Mandatory Grounding & Depth (Zero Floating Stickers)
 
-AI sprites placed directly onto a canvas look like stickers pasted on wallpaper.
+Sprites dropped onto terrain without contact cues look like stickers pasted on wallpaper.
 
-- **Contact shadows under EVERY grounded entity:**
-  - *Track A (Pixel):* Flat soft-stepped dark-indigo pixel ellipse under feet (`alpha ~0.35`).
-  - *Track B (HD Painted):* Smooth painted radial/foot-derived soft shadow patches hugging shoe/foot contacts, shrinking on jumps and suppressing cleanly on flat KOs.
-- **Dedicated battle terrain / clear combat floor:** Never stand fighters in mid-air or on a distant horizon line; keep a clean foreground floor lane clearly below backdrop props/walls.
-- **Strict Y-sorting (`y_sort_enabled = true`) + bottom-center pivot:** Anchor characters and props at their floor contact point cleanly.
+- **Zero-gap sole alignment (`0 px` boot gap):** Verify every character's painted sole rests cleanly on collision floors and retargeted `sole_y` baselines across idle, walk, attack, and landing frames.
+- **Contact shadows under every grounded entity:**
+  - *Track B (Painted HD):* Soft ambient-occlusion ellipse hugging foot/base contact (`z_index = -1`), shrinking smoothly during jumps and suppressing on knockdowns.
+  - *Track A (Pixel):* Stepped dark-indigo pixel ellipse (`alpha ~0.35`) under feet and prop bases.
+- **Strict Y-sorting (`y_sort_enabled = true` / `Isometric Z As Y`) + bottom-center pivot:** Anchor characters and freestanding props at their true floor contact line.
+- **Clean 2D lighting masks:** When adding normal + emissive maps, brush-clean or color-key emissive masks in Workbench so glow stays strictly inside physical light sources (`0` stray emissive pixels leaking onto wood, stone, or clothing).
 
 ---
 
 ## Law 4 — Organic Level Composition (Anti-Waffle / Anti-Polka-Dot)
 
-AI-built maps fail most visibly on the ground and props: repeating square dirt blocks ("waffles"), evenly spaced polka-dot bushes, and wallpaper-border trees.
+AI-built maps fail most visibly on terrain repetition: repeating square "waffle" grids, evenly spaced polka-dot bushes, and copy-pasted border trees.
 
-- **Inspect `tile_primary` and `tile_secondary` at `4×4` tiling:** If you can spot a repeating square grid, yellow waffle pattern, or diagonal pebble dots, reject and `reroll_world_component` immediately.
-- **Organic clustered tall grass & foliage:** Never place encounter bushes in an empty `5×2` polka-dot grid with big gaps of flat green between them. Pack overlapping meadow/tall-grass clusters into organic crescent shapes and meadows bordered by wildflowers, pebbles, small grass tufts, cliff ledges, or wooden fences.
-- **Break path monotony:** Use the 47-tile blob `TileMapLayer` autotile cleanly AND scatter 2–3 subtle ground detail decals (pebbles, clover, wildflowers, shadows under canopy edges) on a `DecorLayer` so paths and grass feel hand-painted.
-- **Tree border variety:** Alternate 2+ tree sizes/tints or organic cluster shapes with irregular staggering rather than an exact pixel-identical row along all four screen edges.
+- **Inspect tiles in a `4×4` repeat grid:** If `tile_primary` or `tile_secondary` reveals a visible square seam, waffle grid, or repeating bright spot, reject and call `reroll_world_component` immediately.
+- **Organic clustering & path breakup:** Use 47-tile autotile transitions and cluster foliage/rocks into natural asymmetric groups with varied scale/tint and subtle ground decals (pebbles, clover, fallen leaves, canopy shadows) rather than uniform grids.
 
 ---
 
-## Law 5 — Authentic Genre UI (Anti-SaaS Dashboard)
+## Law 5 — Authentic Game UI (Anti-SaaS Dashboard)
 
-Dark navy rounded boxes with razor-thin gold borders and smooth sans-serif fonts scream "AI-generated HTML/SaaS mockup."
+Dark-navy CSS cards with `1 px` gold borders and plain web sans-serif text scream "AI-generated SaaS dashboard."
 
-- **Match UI craft to the game's era:**
-  - *16-bit JRPG / Monster Battler:* Chunky beveled pixel frames (`2–3px` outer dark outline, warm cream/parchment or slate-blue inner bevel, subtle corner rivets), `Silkscreen` crisp pixel font with `1px` drop shadow, stepped HP/XP fill bars (no blurry gradients), cursor hand/arrow icon on hovered move.
-  - *1987 Arcade Fighter:* High-contrast yellow/red chamfered pixel health bars draining inward toward bold bitmap `99` round timer, pixelated VS portrait frames, flashy KO stamp.
-- **Breathing room & scannable hierarchy:** Give HUD cards generous inner padding (`10–14px` logical at low res, zero cramped single-pixel border grazing), keep overworld HUD minimal (small top-left party badge + compact prompt pill, freeing 85%+ of the screen for the world).
+- **Track B (Painted HD Game UI):** Hand-painted bevelled wood, brass, parchment, stone, or sleek tactical frames (`generate_ui_kit` with verified 9-slice margins so corners never stretch), tactile 5-state buttons, high-contrast readable typography with subtle drop shadow/outline, and clear icon silhouettes readable at `32–64 px`.
+- **Track A (Retro Pixel UI):** Chunky `2–3 px` pixel-bevelled frames (`slot_normal` for compact buttons), stepped HP/stamina bars, bitmap numerals, and crisp selection cursors.
+- **HUD breathing room:** Keep generous inner text padding (`zero` text grazing 9-slice frame borders) and preserve `80–85%+` unobstructed gameplay view during active play.
 
 ---
 
-## Law 6 — Brutal Visual Critique Gate & Playback Check Before Passing
+## Law 6 — Brutal Visual Critique & Motion Gate Before Passing
 
-Inspect every captured `screenshots/*.png` via `read_file` (plus short core playback checks on idle/walk/attack/hurt/KO transitions) and **FAIL immediately** if you see any of these:
-1. **Mixels or resolution mismatch** (pixel fonts/assets mixed into HD painted art, or HD paintings behind chunky pixel sprites).
-2. **Head/body scale popping across poses** (crouching/attacking fighter shrinking smaller than standing idle, or likeness/age/costume drifting).
-3. **Floating feet / zero contact shadow** or fighter clipping behind corner boundaries / overlapping HUD bars.
-4. **HUD crowding or hard rectangular portrait crops** (move callouts grazing rage labels, modals cutting across bottom buttons, flat square portrait cut-ins).
-5. **Waffle-grid dirt / polka-dot bushes / repetitive border-tree wallpaper** on tilemaps.
-6. **Obscured silhouettes or motion-blurred attack peaks** (giant effects burying characters, or hitstop freezing a smeared transition frame instead of a crisp strike peak).
+Inspect every contact sheet, animation loop, and live engine screenshot via `read_file` and **FAIL / REROLL immediately** if you spot:
+1. **Camera drift** (isometric 3-face counter in a front-on RPG room, or visible face/chest in a `90°` overhead unit).
+2. **Extra limbs, head turns toward camera during side/rear walks, or wardrobe/weapon morphing** across poses (use `regenerate_direction` or single-cell `animate_sprite(operation="reroll")`).
+3. **Mixels, stretched 9-slice UI corners, or full-body figures squeezed into headshot portrait boxes.**
+4. **Floating boots, missing contact shadows, waffle-grid terrain, or stray emissive glow leaks.**
 
-Fix the root art/shader/layout cause and re-capture until every screenshot and animation beat looks genuinely cohesive.
+Iterate targeted seeds and cell repairs until the asset genuinely passes visual art direction — or, in strict evaluation audits after exhausting the full iteration budget, leave an honest labelled placeholder and document the defect.

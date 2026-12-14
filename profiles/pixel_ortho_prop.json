@@ -16,8 +16,9 @@
   "padMargin": 12,
   "pixelArtGrid": 64,
   "pixelColors": 48,
-  "cameraLock": "strict flat front-facing orthographic 2D RPG projection, horizontal base aligned parallel to bottom frame edge, ZERO isometric diamond angle, ZERO 45-degree corner tilt",
+  "cameraLock": "front-on 0-degree yaw, 40-degree downward RPG view, strictly two visible planes only, horizontal top and front facade facing the viewer, horizontal bottom wall",
   "negativeLock": "isometric, diamond projection, 45-degree diagonal base, tilted corner perspective, 3/4 angled corner, floor cast shadow",
-  "stylePrefix": "Strict flat front-facing orthographic 2D pixel-art RPG prop and interior furniture sprite (Stardew Valley / Graveyard Keeper flat front-elevation top-down RPG projection, horizontal base aligned straight across bottom edge, NO isometric diamond diagonal, NO 45-degree corner tilt), crisp dark pixel outline, chunky 16-bit shading clusters, centered isolated on flat uniform dark charcoal #1B1E24 matte background with zero floor shadow and zero text:",
-  "negativePrompt": "isometric, diamond projection, 45-degree diagonal base, tilted corner perspective, 3d render, smooth airbrush gradient, blurry, anti-aliased photo, stone pedestal, floor cast shadow, room interior, walls, text, watermark"
+  "stylePrefix": "front-on 0-degree yaw, 40-degree downward RPG view, strictly two visible planes only, horizontal top and front facade facing the viewer, horizontal bottom wall, flat front-facing orthographic freestanding pixel-art RPG prop or building, crisp dark pixel outline, chunky 16-bit shading clusters, centered with clear margins on uniform solid #1B1E24 flat matte background:",
+  "negativePrompt": "isometric, diamond projection, 45-degree diagonal base, tilted corner perspective, 3d render, smooth airbrush gradient, blurry, anti-aliased photo, stone pedestal, floor cast shadow, room interior, angled side walls, diamond sidewalk plinth, text, watermark",
+  "defaultCameraAngle": "rpg_40"
 }

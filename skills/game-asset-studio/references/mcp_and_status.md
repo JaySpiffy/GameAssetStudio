@@ -1,6 +1,6 @@
 # MCP and status
 
-Community 1.3.1: full mode advertises all 126 existing tools plus
+Community 1.3.2: full mode advertises all 126 existing tools plus
 `run_readiness_diagnostics`. Slim advertises 20 core tools and two meta-tools.
 These are edition-specific counts, not a compatibility test for other releases.
 Start `python studio_mcp/server.py --profile slim`, or set

@@ -751,6 +751,12 @@ def save_character_identity(
     }
     from studio_runtime import resource_locks  # noqa: PLC0415
 
+    history = list(prev.get("hero_history", []))
+    if prev.get("hero_job_id") and prev.get("hero_file"):
+        old = {"job": prev["hero_job_id"], "file": prev["hero_file"]}
+        if old not in history:
+            history.append(old)
+    rec["hero_history"] = [h for h in history if (h["job"], h["file"]) != (rec["hero_job_id"], rec["hero_file"])]
     resource_locks.atomic_write_json(ipath, rec)
     return rec
 

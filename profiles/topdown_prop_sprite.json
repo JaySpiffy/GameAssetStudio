@@ -16,6 +16,7 @@
   "padMargin": 16,
   "pixelArtGrid": 0,
   "stylePrefix": "Bird's-eye view from above, almost overhead RPG prop at 55 degrees, the broad top face dominates the entire picture, only a narrow strip of the front visible below, no horizon, single isolated 2D game environment prop object centered cleanly with generous margin on uniform solid #1B1E24 flat matte background, crisp readable silhouette, consistent 2D game art shading, zero floor tile, zero UI frame, zero text:",
-  "negativePrompt": "floor background, ground plane tile, grass patch underneath, UI frame, square card, multiple separate scattered props, cast shadow, text, watermark, cropped edges, blurry, low camera angle, eye-level view, worm's-eye view, front-only elevation",
+  "negativePrompt": "floor background, ground plane tile, grass patch underneath, UI frame, square card, multiple separate scattered props, cast shadow, text, watermark, cropped edges, blurry, low camera angle, eye-level view, worm's-eye view",
+  "roundNegative": "front-only elevation",
   "cameraLock": "Bird's-eye view from above, almost overhead RPG prop at 55 degrees, the broad top face dominates the entire picture, only a narrow strip of the front visible below, no horizon"
 }

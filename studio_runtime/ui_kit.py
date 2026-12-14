@@ -815,6 +815,8 @@ def normalize_design_system(base_ds: dict[str, Any], overrides: dict[str, Any] |
             raise ValueError(f"Unsupported geometry_style: {gs!r}; allowed: {sorted(ALLOWED_GEOMETRY_STYLES)}")
         ds["geometry_style"] = gs
 
+    if "palette" in overrides and not isinstance(overrides["palette"], dict):
+        raise ValueError('design_system.palette must map role names to hex colours, e.g. {"panel_bg":"#fff0c8","text_primary":"#19253b"}. Roles: ' + ", ".join(sorted(pal)))
     if isinstance(overrides.get("palette"), dict):
         for k, v in overrides["palette"].items():
             norm_k = _PALETTE_ALIASES.get(k, k)
@@ -2045,6 +2047,8 @@ def run_ui_kit_qa(kit_dir: Path, kit: dict[str, Any]) -> dict[str, Any]:
     except Exception:
         text_contrast = None
 
+    from PIL import ImageColor
+    contrasts = {}
     loaded_rgba: dict[str, np.ndarray] = {}
     scores: list[int] = []
     for comp in kit.get("components", []):
@@ -2098,6 +2102,18 @@ def run_ui_kit_qa(kit_dir: Path, kit: dict[str, Any]) -> dict[str, Any]:
                     flags.append("stretch_band_artifact")
                     score -= 20
 
+        if cid.startswith("button_") and pal.get("text_primary"):
+            # Check the rendered label area rather than the nominal panel colour.
+            patch = arr[h//3:max(h//3+1,2*h//3),w//4:max(w//4+1,3*w//4)]
+            base = np.array(ImageColor.getrgb(pal.get("panel_bg") or "#000000")[:3])
+            opacity = patch[:,:,3:]/255.
+            rgb = patch[:,:,:3]*opacity + base*(1-opacity)
+            luminance = np.median(rgb.reshape(-1,3),axis=0).astype(int)
+            ratio = wcag_contrast_ratio(pal["text_primary"],"#%02x%02x%02x"%tuple(luminance))
+            comp["text_contrast_ratio"] = contrasts[cid] = round(ratio,3)
+            if ratio < 4.5:
+                flags.append("low_text_contrast")
+                score -= 20
         if cid == "panel_window" and text_contrast is not None and text_contrast < 4.5:
             flags.append("low_text_contrast")
             score -= 20
@@ -2158,6 +2174,8 @@ def run_ui_kit_qa(kit_dir: Path, kit: dict[str, Any]) -> dict[str, Any]:
         "components_checked": len(scores),
         "flagged_count": sum(1 for c in kit.get("components", []) if c.get("qa_flags")),
         "text_contrast_ratio": text_contrast,
+        "button_contrast": contrasts,
+        "worst_button_contrast": min(contrasts.values(),default=None),
         "min_button_state_delta_e": round(min_btn_de, 2) if min_btn_de is not None else None,
     }
     return kit
@@ -2326,6 +2344,7 @@ def create_ui_kit(
         "updated_at": now,
     }
     if not needs_gpu:
+        kit_data["procedural_outputs"] = [c["id"] for c in kit_data["components"]]
         run_ui_kit_qa(kdir, kit_data)
     _sync_review_counts(kit_data)
     _write_json_atomic(kdir / "ui_kit.json", kit_data)

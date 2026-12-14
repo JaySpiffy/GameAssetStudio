@@ -1075,6 +1075,7 @@ def create_vfx_kit(
         "updated_at": now,
     }
     if not generate_gpu:
+        kit_data["procedural_outputs"] = ["sheet_vfx"]
         run_vfx_kit_qa(kdir, kit_data)
     _write_json_atomic(kdir / "vfx_kit.json", kit_data)
     write_vfx_manifest(kdir, kit_data)

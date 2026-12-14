@@ -1,0 +1,28 @@
+{
+  "profileName": "sideview_prop_sprite",
+  "assetCategory": "world_prop",
+  "anchor": "bottom-center",
+  "description": "Single freestanding 2D game environment prop in side view with a horizontal floor line",
+  "mode": "concept",
+  "quant": "nvfp4",
+  "noLightning": true,
+  "easyCache": 0.15,
+  "steps": 20,
+  "cfg": 3.5,
+  "width": 768,
+  "height": 768,
+  "cutout": "birefnet",
+  "exportSize": 256,
+  "padMargin": 16,
+  "pixelArtGrid": 0,
+  "stylePrefix": "0 degree flat side elevation, level horizontal ground line, no visible top, Single freestanding 2D game environment prop, centered with clear margins on a uniform solid #1B1E24 flat matte background, crisp readable silhouette:",
+  "negativePrompt": "isometric, 3/4 view, visible top surface, tilted perspective, aerial view, cast shadow, scenery, ground tile, watermark, collage, text, cropped edges",
+  "cameraLock": "0 degree flat side elevation, level horizontal ground line, no visible top",
+  "cameraNegatives": [
+    "isometric",
+    "3/4 view",
+    "visible top surface",
+    "tilted perspective",
+    "aerial view"
+  ]
+}

@@ -179,20 +179,26 @@ def test_directional_stage_only_split_a_then_b(
         lambda *_a, **_k: {"qa_score": 100, "qa_grade": "pass", "qa_flags": []},
     )
 
-    # Pass A only -> creates directions & sets stage_a_ready, zero Wan animations run
+    # Identical synthetic views need confirmation before any motion runs.
     sum_a = tmp_path / "sum_a.json"
     kit_a = generate_directional_character.run_generation(
         "split_knight", anim_mode="gpu_wan", stage_only="a", job_id="20261124_080001_dir_split", summary_out=sum_a
     )
     assert len(batches_seen) >= 1 and set(batches_seen) == {"fusions"}
-    assert kit_a["status"] == "stage_a_ready"
+    assert kit_a["status"] == "turnaround_review"
+    assert kit_a["turnaround_review"]["hold"] and not kit_a["clips"]
+    args = dict(anim_mode="gpu_wan", stage_only="b", job_id="20261124_080001_dir_split")
+    held = generate_directional_character.run_generation("split_knight", **args)
+    assert held["status"] == "turnaround_review" and "animations" not in batches_seen
+    with pytest.raises(ValueError, match="Views changed"):
+        generate_directional_character.run_generation("split_knight", **args, resume_digest="old")
     assert all((r["dir_kits_root"] / "split_knight" / f"assets/directions/dir_{d}.png").is_file() for d in ("s", "e", "n", "w"))
 
     # Pass B only -> skips fusions, runs Wan animations cleanly, sets status='ready'
     batches_seen.clear()
     sum_b = tmp_path / "sum_b.json"
     kit_b = generate_directional_character.run_generation(
-        "split_knight", anim_mode="gpu_wan", stage_only="b", job_id="20261124_080001_dir_split", summary_out=sum_b
+        "split_knight", **args, resume_digest=kit_a["turnaround_review"]["digest"], summary_out=sum_b
     )
     assert batches_seen == ["animations"]
     assert kit_b["status"] == "ready"

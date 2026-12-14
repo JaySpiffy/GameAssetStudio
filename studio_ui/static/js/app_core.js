@@ -741,11 +741,15 @@ function renderTelemetry(t) {
   document.getElementById("dotBiref").className = "dot" + (hasCuda ? " ok" : "");
   document.getElementById("txtBiref").textContent = hasCuda ? "BiRefNet CUDA" : "BiRefNet CPU";
   if (t.available) {
-    document.getElementById("gpuName").textContent = t.gpu_name || "RTX GPU";
+    const gpu = document.getElementById("gpuName");
+    const cards = t.gpus || [];
+    gpu.textContent = (cards.length>1 && t.selected_gpu ? "GPU "+t.selected_gpu.index+" · " : "")+(t.gpu_name || "RTX GPU");
+    gpu.title = cards.map(c=>"GPU "+c.index+" · "+c.name+" · "+c.memory_total_mb+" MiB").join("\n");
+    document.getElementById("gpuSwitchHint").textContent = cards.length>1 ? t.gpu_switch_hint : "";
     const pct = t.vram_total_mb ? Math.min(100, Math.round((t.vram_used_mb / t.vram_total_mb) * 100)) : 0;
     document.getElementById("vramFill").style.width = pct + "%";
     document.getElementById("vramText").textContent = `${t.vram_used_mb} / ${t.vram_total_mb} MiB (${pct}%)`;
-    document.getElementById("gpuStats").textContent = `Util ${t.gpu_util_pct}% · ${t.temp_c}°C · ${t.power_w}W`;
+    document.getElementById("gpuStats").textContent = `Util ${t.gpu_util_pct??"—"}% · ${t.temp_c??"—"}°C · ${t.power_w??"—"}W`;
   }
 }
 
@@ -1745,6 +1749,15 @@ document.getElementById("dirSpriteSel").onchange = () => updateSourceThumb("dirS
 if (document.getElementById("modHeroSpriteSel")) document.getElementById("modHeroSpriteSel").onchange = () => updateSourceThumb("modHeroSpriteSel", "modSrcPreview", "Hero");
 document.getElementById("animSpriteSel").onchange = () => updateSourceThumb("animSpriteSel", "animSrcPreview", "Start");
 document.getElementById("animEndSel").onchange = () => updateSourceThumb("animEndSel", "animEndPreview", "End");
+function readPoseBeats(input) {
+  const lines = input.value.trim().split(/\r?\n/).map(line => line.trim());
+  if (!lines[0]) return {};
+  if (lines.length < 4 || lines.length > 6 || lines.some(line => !line || line.length > 240)) {
+    throw Error("Enter 4–6 poses, one per line, up to 240 characters each.");
+  }
+  return {pose_beats: lines, targetFrames: lines.length};
+}
+
 document.getElementById("animPresetSel").onchange = updateAnimEndKeyframeRow;
 
 // Mirror _sheet_cols_for_target_frames for the regular, untrimmed grid.
@@ -1882,10 +1895,12 @@ function bindAnimationQuality(prefix) {
     if (isClip) {
       const actions = document.getElementById("animPresetSel");
       for (const option of actions.options || []) {
-        option.hidden = keys ? ["death","transition_one_way","turn180","walk_around"].includes(option.value)
-                             : ["run","jump","land","tap","ram"].includes(option.value);
+        option.hidden = keys ? !option.hasAttribute("data-key") && !["idle","death"].includes(option.value)
+                             : option.hasAttribute("data-key");
         option.disabled = option.hidden;
       }
+      const custom = document.getElementById("animCustom");
+      if (custom) custom.hidden = !keys;
       if (actions.selectedOptions?.[0]?.hidden) actions.value = "idle";
       if (keys) {
         mode.value = "wan2.2";
@@ -2099,6 +2114,14 @@ document.getElementById("startStillsBtn").onclick = async () => {
   const payload = {
     jobName: document.getElementById("stillsJobName").value || state.activeCategory,
     promptsText: document.getElementById("promptsInput").value,
+    camera_angle: document.getElementById("stillCameraAngle").value,
+    camera_orientation: document.getElementById("stillOrientation").value,
+    ...(document.getElementById("profileSel").value === "character_portrait.json" ? {
+      portrait_reference: document.getElementById("portraitReference").value,
+      portrait_mode: document.getElementById("portraitMode").value,
+      refJobId: document.getElementById("portraitJob").value.trim(),
+      refFile: document.getElementById("portraitFile").value.trim()
+    } : {}),
     profile: document.getElementById("profileSel").value || "hd2d_monster_sprite.json",
     tier: state.tier,
     batchSize: Number(document.getElementById("batchSizeSel").value),
@@ -2196,8 +2219,15 @@ document.getElementById("startAnimBtn").onclick = async () => {
   };
   const keys = document.getElementById("animDrawingMode").value === "keyframe_sprites";
   if (keys) {
+    payload.accessorySide = document.getElementById("animAccessorySide").value;
+    payload.equipmentFree = document.getElementById("animEquipmentFree").checked;
     payload.animationMode = "keyframe_sprites";
     payload.keyAction = payload.preset;
+    payload.qualityTier = "high20";
+    payload.preset = "idle";
+    if (payload.keyAction === "death") Object.assign(payload, {loop:false, returnToStart:false});
+    try { Object.assign(payload, readPoseBeats(document.getElementById("animBeats"))); }
+    catch (error) { showToast(error.message); return; }
   } else {
     payload.motionControl = document.getElementById("animGuideMode").value;
   }

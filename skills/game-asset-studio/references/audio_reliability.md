@@ -1,6 +1,6 @@
 # Audio delivery
 
-Community 1.3.1 defaults `allow_procedural_fallback=false` for SFX, voice, dialogue
+Community 1.3.2 defaults `allow_procedural_fallback=false` for SFX, voice, dialogue
 and music. Backend failure, empty output or an unexpected engine substitution
 fails the request. Inspect the error; do not treat placeholder audio as success.
 

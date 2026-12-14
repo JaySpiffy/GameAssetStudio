@@ -18,6 +18,12 @@ def test_all_legacy_tools_and_input_contracts_remain_available():
                 # Only the upper bound widened. All previously valid values remain valid.
                 assert value["maximum"] == 384 and now["maximum"] == 512
                 now["maximum"] = value["maximum"]
+            if key == "design_system" and "properties" in now:
+                options=now.pop("properties")
+                assert set(options)=={"geometry_style"}
+                from studio_runtime.ui_kit import ALLOWED_GEOMETRY_STYLES
+                assert set(options["geometry_style"]["enum"])==ALLOWED_GEOMETRY_STYLES
+                assert not now.get("required")
             if original["name"] == "animate_sprite" and key == "motion_control":
                 assert "walkers" in now["description"]
                 now["description"] = value["description"]

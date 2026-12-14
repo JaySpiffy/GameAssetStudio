@@ -23,7 +23,7 @@ try:
 except ImportError:
     import character_identity as ci  # type: ignore[no-redef]
 
-QA_FORMAT_VERSION = 13
+QA_FORMAT_VERSION = 15
 POSE_KINDS = tuple(sorted(ci.CHARACTER_KIT_POSES, key=len, reverse=True))
 
 
@@ -674,6 +674,20 @@ def _detect_interior_alpha_holes(fg: np.ndarray) -> dict[str, Any]:
     }
 
 
+def tile_repeat(im):
+    """Inspect a 4x4 repeat for axial bands and motifs shorter than a full cell."""
+    size = min(96, *im.size)
+    tile = np.asarray(im.convert("L").resize((size, size)), dtype=float)
+    mosaic = np.tile(tile, (4, 4))
+    variance = float(mosaic.var())
+    band = max(float(mosaic.mean(axis=ax).var()) for ax in (0, 1)) / max(1., variance)
+    period = max((1 - float(np.mean((mosaic - np.roll(mosaic, shift, axis=ax))**2))/(2*variance)
+                  for ax in (0, 1) for shift in range(max(3, size//5), size//2+1)
+                  if variance > 64), default=0.)
+    return {"flagged": variance > 64 and (band > .65 or period > .88),
+            "band_fraction": round(band, 3), "periodicity": round(period, 3)}
+
+
 def analyze_backdrop_seam_qa(im_or_path: Path | Image.Image) -> dict[str, Any]:
     """Measure horizontal seamless wrap quality on scrolling stage/parallax backdrops."""
     own = not isinstance(im_or_path, Image.Image)
@@ -902,12 +916,18 @@ def analyze_still_qa(
     anchor: str = "center",
     asset_category: str = "",
     fixed_poster: bool = False,
+    expression_strip: bool = False, additive: bool = False,
 ) -> dict[str, Any]:
     """Analyze a transparent still sprite PNG or Image for framing, alpha, palette, pose delta, 64px readability, and collage grids."""
     src_is_img = isinstance(png_path, Image.Image)
     rgba = png_path.convert("RGBA") if src_is_img else Image.open(png_path).convert("RGBA")
     bbox_aspect: float | None = None
     try:
+        if additive:
+            # The visible region on a black additive sprite is carried by light.
+            light=np.asarray(rgba).astype(float)
+            effective=light[:,:,:3].max(axis=2)*light[:,:,3]/255
+            rgba.putalpha(Image.fromarray(np.where(effective>24,255,0).astype("uint8")))
         arr = np.asarray(rgba, dtype=np.uint8)
         alpha = arr[:, :, 3]
         fg = alpha > 24
@@ -965,9 +985,12 @@ def analyze_still_qa(
             identity_drift = analyze_hero_identity_drift(rgba, ref_png_path)
 
         gameplay_64 = analyze_gameplay_scale_readability(rgba, terrain_colors=terrain_colors)
-        collage_chk = detect_collage_multi_grid(rgba)
+        collage_chk = ({"is_collage":False,"expected_panels":4,"intentional_strip":True}
+                       if expression_strip else detect_collage_multi_grid(rgba))
         interior_holes = {"flagged": False, "hole_count": 0, "total_hole_px": 0, "largest_hole_px": 0, "hole_pct_of_fg": 0.0, "exempt_negative_space_count": 0} if is_full_bleed else _detect_interior_alpha_holes(fg)
         pixel_qa = analyze_pixel_art_quality(rgba, max_palette=max_palette) if pixel_art else None
+        repeat = tile_repeat(rgba) if not fixed_poster and cat_low in (
+            "world_tile", "tile", "terrain", "terrain_tile", "tileable_texture") else None
         backdrop_seam = (
             analyze_backdrop_seam_qa(rgba)
             if not fixed_poster and cat_low in ("world_backdrop", "backdrop", "stage_backdrop")
@@ -1068,6 +1091,9 @@ def analyze_still_qa(
                 if pflag not in flags:
                     flags.append(pflag)
             score -= max(0.0, 100.0 - float(pixel_qa.get("score", 100))) * 0.6
+        if repeat and repeat["flagged"]:
+            flags.append("tile_repeat_banding")
+            score -= 12
         if backdrop_seam is not None and backdrop_seam.get("flagged"):
             for bflag in backdrop_seam.get("flags", []):
                 if bflag not in flags:
@@ -1084,9 +1110,9 @@ def analyze_still_qa(
         "human_review_required": True,
         "qa_advisory": _build_advisory(qa_grade, flags),
         "qa_flags": flags,
-        "tiling_penalty": 22 if backdrop_seam and backdrop_seam.get("flagged") else 0,
+        "tiling_penalty": 22 if backdrop_seam and backdrop_seam.get("flagged") else (12 if repeat and repeat["flagged"] else 0),
         "qa_metrics": {
-            "tiling_penalty": 22 if backdrop_seam and backdrop_seam.get("flagged") else 0,
+            "tiling_penalty": 22 if backdrop_seam and backdrop_seam.get("flagged") else (12 if repeat and repeat["flagged"] else 0),
             "foreground_pct": foreground_pct,
             "clipped_edges": clipped_edges,
             "stray_islands": stray_islands,
@@ -1103,6 +1129,7 @@ def analyze_still_qa(
             "collage_check": collage_chk,
             "interior_alpha_holes": interior_holes,
             **({"identity_drift": identity_drift} if identity_drift is not None else {}),
+            **({"tile_repeat": repeat} if repeat else {}),
             **({"backdrop_seam": backdrop_seam} if backdrop_seam is not None else {}),
             **({"ko_aspect_ratio": bbox_aspect} if (inferred_pose == "ko_knockdown" and bbox_aspect is not None) else {}),
             **({"ko_multi_figure": ko_multi_info} if ko_multi_info is not None else {}),
@@ -1539,6 +1566,11 @@ def analyze_animation_qa(sheet_path: Path, anim_json: dict[str, Any], ref_png_pa
         if walk and motion_policy["required"] and silhouette.get("sustained_mismatch"):
             flags.append("walk_source_shape_mismatch")
             score = min(score, 49)
+    from studio_runtime.visual_review import mask_findings
+    mask_review = list(mask_findings(frame_pils))
+    if mask_review:
+        flags.extend(sorted({code for _, code, _ in mask_review}))
+        score = min(score, 49)
     qa_score = max(0, min(100, int(round(score))))
     blocked_pass = {
         "rigid_sprite_motion", "articulation_review_unavailable", "insufficient_animation_frames",
@@ -1566,6 +1598,7 @@ def analyze_animation_qa(sheet_path: Path, anim_json: dict[str, Any], ref_png_pa
         "qa_advisory": _build_advisory(qa_grade, flags),
         "qa_flags": flags,
         "qa_metrics": {
+            "mask_review": mask_review,
             "articulation_review": articulation,
             "walk_silhouette": silhouette,
             "head_review": head_review,
@@ -1741,9 +1774,11 @@ def run_job_qa_sync(
                              or re.search(r"(^|_)(title|poster)($|_)", str(asset.get("name")), re.I))
                 if re.search(r"\b(tileable|seamless|scrolling loop|wraparound)\b", prompt, re.I):
                     fixed = False
+                additive = (eff_cat=="vfx" and str((m_data.get("defaults") or {}).get("cutout","")).lower()=="none")
                 qa = analyze_still_qa(
-                    target,
+                    target, additive=additive,
                     fixed_poster=fixed,
+                    expression_strip=bool(m_data.get("portraitStrip") and asset.get("name")=="portrait_expressions"),
                     ref_png_path=ref_hero_path if ref_key else None,
                     pose_kind=pk,
                     pixel_art=is_pixel_still,
@@ -1757,7 +1792,7 @@ def run_job_qa_sync(
                         ref = src.convert("RGBA")
                         ref.info["source"] = ref_key
                 with Image.open(target) as src:
-                    qa["_review"] = visual_review.still(src, prompt, ref, fixed or eff_cat in _FULL_BLEED_ASSET_CATEGORIES)
+                    qa["_review"] = visual_review.still(src, prompt, ref, additive or fixed or eff_cat in _FULL_BLEED_ASSET_CATEGORIES)
                 if asset.get("name") in fallbacks:
                     qa["_review"]["status"] = "flagged"
                     qa["_review"]["findings"].append({"frame":0, "code":"colour_revision_fallback",
@@ -1822,6 +1857,8 @@ def run_job_qa_sync(
             animation_ref = ref_hero_path
             for source in m_data.get('animations', []):
                 if source.get('name') == name and source.get('start'):
+                    if source.get("facing") and not source.get("overhead"):
+                        anim_json["facing"] = source["facing"]
                     if source.get('bodyType'):
                         anim_json['bodyType'] = source['bodyType']
                         anim_json['recoverFacing'] = bool(source.get('recoverFacing'))
@@ -1832,7 +1869,7 @@ def run_job_qa_sync(
                     if candidate.is_relative_to(job_dir.parent.resolve()) and candidate.is_file():
                         animation_ref = candidate
                     break
-            inputs = _qa_input_signature([animation_ref], [anim_json, "walk-silhouette-v1"])
+            inputs = _qa_input_signature([animation_ref], [anim_json, "walk-silhouette-strike-v2"])
             if (
                 not force
                 and isinstance(prev, dict)
@@ -1849,7 +1886,7 @@ def run_job_qa_sync(
                     with Image.open(sheet_p) as sheet:
                         cells = [sheet.crop((fr["x"], fr["y"], fr["x"]+fr["w"], fr["y"]+fr["h"]))
                                  for fr in anim_json["frames"]]
-                    qa["_review"] = visual_review.motion(cells, name + " " + str(anim_json.get("action") or ""), animation_ref, anim_json.get("bodyType"))
+                    qa["_review"] = visual_review.motion(cells, name + " " + str(anim_json.get("action") or ""), animation_ref, anim_json.get("bodyType"), anim_json.get("facing"), anim_json.get("topEdgeAlphaPixels"))
                 except (ValueError, KeyError, OSError, TypeError):
                     qa["_review"] = visual_review.review([], [(0, "unreadable_frames", "Cannot inspect motion frames.")])
                 qa["_qa_ver"] = QA_FORMAT_VERSION

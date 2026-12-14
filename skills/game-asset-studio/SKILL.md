@@ -18,7 +18,7 @@ A saved confirmation does not grant rights to another user. Use Wan if unsure.
 For the nine body types and tricky creatures, see the
 [motion guide](references/animation_qa.md#choosing-motion).
 
-Start with `get_studio_status` and `list_profiles`. Community 1.3.1 reports
+Start with `get_studio_status` and `list_profiles`. Community 1.3.2 reports
 `release_version`; older servers may only report legacy `server_version` and
 `schema_version`. Check capabilities and discovered schemas, not tool counts or
 slice numbers, before choosing a workflow. Full MCP remains the default.
@@ -28,17 +28,12 @@ name or category. Invoke unadvertised tools with `call_studio_tool(tool_name,
 arguments)`. Missing from the initial list does not mean unsupported.
 Use only tools registered by the connected installation.
 
-Use `animation_mode="keyframe_sprites"` for 4–6 poses. See [reroll and span repair](references/directional_qa.md).
+## Production art
 
-## Wan animation quality
-
-Use the buttons in Animation Studio or Directional Character. For MCP, keep `preset` for the action and pass `quality_tier`, `cell_size`, `target_frames`, `pixel_art_grid` in this order.
-
-- Fast Preview (480 px, 4 steps) — `fast480`, 256, 8, 0.
-- High Detail 2D (640 px, 20 steps) — `high20`, 512, 12, 0 for painted HD-2D.
-- Retro Pixel (64px) — `fast480`, 256, 8, 64 for chunky pixel art only.
-
-For directional kits set `anim_mode="gpu_wan"` and use `pixel_crisp` instead of grid. Only Retro uses true.
+- Generate 2–4 candidate seeds per key anchor. Use `pbr20` at 768 × 768, 20 steps, `noLightning=true` and `pixel_art_grid=0`. Pick the cleanest silhouette visually before turnaround. Fix drift with `regenerate_direction` before motion.
+- Choose `keyframe_sprites` for 4–6 poses. Iterate one `operation="reroll"` cell until art review passes. Check neighbours, equipment and feet. See [repairs](references/directional_qa.md).
+- For fluid motion use High Detail 2D (`high20`, 640 px, 20 steps, `cell_size=512`, 12 frames, grid off).
+- Fast Preview (`fast480`), `lightning8`, `fast8` and `fast_procedural` are draft only. Reserve Retro Pixel (64px) for chunky art. At 512 px, 32/48 grids risk tiny dioramas. Downsample isolated masters to 16–64 px at export.
 
 ## References
 
@@ -61,9 +56,7 @@ another project's work or restart a shared service. Wait with `wait_for_job`
 instead of repeatedly fetching status; its timeout is not a terminal job failure.
 
 Inspect native contact sheets and animation playback before approving assets.
-A QA score is advisory. **Hard 2-retry cap:** one initial generation and at most
-two targeted repairs per defect, then explain the remaining problem.
-An explicitly approved lower job/retry budget takes precedence; never retry automatically when prohibited.
+Limit retries only when the user or audit explicitly sets a cap. Respect no-retry instructions. Change a failing approach and disclose unresolved defects.
 
 Audio: select `stable_audio_open_small`, `tangoflux`, `qwen3_tts_voicedesign`,
 `ace_step_1_5`, or an explicitly supported procedural engine as appropriate.

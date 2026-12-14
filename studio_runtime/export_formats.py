@@ -583,6 +583,7 @@ def build_godot_still_scene_tscn(
     height: int,
     *,
     width: int | None = None,
+    material_maps: dict[str, str] | None = None,
     pivot_x: float | None = None,
     pivot_y: float | None = None,
     pixel_crisp: bool = False,
@@ -607,6 +608,23 @@ def build_godot_still_scene_tscn(
         f"offset = Vector2({off[0]}, {off[1]})",
         "",
     ]
+    if material_maps:
+        extra = [f'[ext_resource type="Texture2D" path="{root_clean}{sep}{material_maps["normal"]}" id="2_normal"]']
+        glow = material_maps.get("emissive")
+        if glow:
+            extra.append(f'[ext_resource type="Texture2D" path="{root_clean}{sep}{glow}" id="3_glow"]')
+        extra.extend(["", '[sub_resource type="CanvasTexture" id="canvas"]',
+                      'diffuse_texture = ExtResource("1_tex")', 'normal_texture = ExtResource("2_normal")'])
+        if glow:
+            extra.extend(["", '[sub_resource type="CanvasItemMaterial" id="light"]',
+                          "blend_mode = 1", "light_mode = 1"])
+        lines[0] = f'[gd_scene load_steps={6 if glow else 4} format=3]'
+        lines[lines.index('texture = ExtResource("1_tex")')] = 'texture = SubResource("canvas")'
+        lines[3:3] = extra
+        if glow:
+            lines.extend(['[node name="Emission" type="Sprite2D" parent="."]',
+                          'material = SubResource("light")', 'texture = ExtResource("3_glow")',
+                          f"offset = Vector2({off[0]}, {off[1]})", ""])
     return "\n".join(lines)
 
 
@@ -801,6 +819,20 @@ def build_unity_pack_files(
         with Image.open(dst_p) as sim:
             sw, sh = sim.size
         sguid = engine_integrations.deterministic_guid(f"pack:{slug}:sprite:{sp.get('id') or src_p.stem}")
+        secondary = []
+        for channel, rel in sp.get("material_maps", {}).items():
+            if channel not in ("normal", "emissive"):
+                continue
+            from studio_runtime import material_maps
+            path = texture_path(pack_dir / rel)
+            shutil.copyfile(pack_dir / rel, path)
+            guid = engine_integrations.deterministic_guid(f"{sguid}:{channel}")
+            normal = channel == "normal"
+            path.with_suffix(".png.meta").write_text(material_maps._unity_tex_meta(
+                guid, is_normal=normal, srgb=not normal, is_sprite=False), encoding="utf-8")
+            secondary.append(("_NormalMap" if normal else "_EmissiveTex", guid))
+            relative = path.relative_to(pack_dir).as_posix()
+            unity_files.extend([relative, relative + ".meta"])
         sp_px, sp_py = _read_pivot_xy(sp)
         meta_txt, _ = engine_integrations.build_unity_sprite_meta(
             sguid,
@@ -813,6 +845,11 @@ def build_unity_pack_files(
             pixel_crisp=pixel_crisp,
             sprite_prefix=str(sp.get("id") or src_p.stem),
         )
+        if secondary:
+            bindings = ["    secondaryTextures:"]
+            for key, guid in secondary:
+                bindings.extend([f"    - name: {key}", f"      texture: {{fileID: 2800000, guid: {guid}, type: 3}}"])
+            meta_txt = meta_txt.replace("  secondarySpriteTextures: []", "\n".join(bindings))
         (u_tex_dir / f"{dst_p.name}.meta").write_text(meta_txt, encoding="utf-8")
         tex_rel = f"{u_root_rel}/Textures/{dst_p.name}"
         unity_files.extend([tex_rel, f"{tex_rel}.meta"])

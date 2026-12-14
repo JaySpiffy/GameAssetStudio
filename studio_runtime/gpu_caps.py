@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-import subprocess
+from studio_runtime import gpu_select
 from typing import Any
 
 CONCEPT_NVFP4_UNET_FILE = "qwen-image-2512-nvfp4.safetensors"
@@ -46,7 +46,7 @@ def clear_gpu_caps_cache() -> None:
 
 
 def detect_gpu_compute_capability() -> tuple[int, int] | None:
-    """Return (major, minor) CUDA compute capability of GPU 0, or None when unavailable.
+    """Return (major, minor) CUDA compute capability of the selected physical GPU, or None when unavailable.
 
     Honors ``STUDIO_CUDA_COMPUTE_CAP`` (e.g. ``8.9`` or ``12.0``) for testing and
     remote-ComfyUI overrides.
@@ -55,25 +55,15 @@ def detect_gpu_compute_capability() -> tuple[int, int] | None:
     if env_override:
         return _parse_compute_cap(env_override)
 
-    if "local" in _COMPUTE_CAP_CACHE:
-        return _COMPUTE_CAP_CACHE["local"]
-
-    cap: tuple[int, int] | None = None
-    try:
-        res = subprocess.run(
-            ["nvidia-smi", "--query-gpu=compute_cap", "--format=csv,noheader"],
-            capture_output=True,
-            text=True,
-            timeout=2.0,
-            check=False,
-        )
-        if res.returncode == 0 and res.stdout:
-            cap = _parse_compute_cap(res.stdout)
-    except Exception:
-        cap = None
-
-    _COMPUTE_CAP_CACHE["local"] = cap
-    return cap
+    key = gpu_select.active_selector()
+    if key not in _COMPUTE_CAP_CACHE:
+        cards = gpu_select.inventory()
+        try:
+            selected = gpu_select.choose(cards, key)
+        except ValueError:
+            return None
+        _COMPUTE_CAP_CACHE[key] = _parse_compute_cap(selected["compute_cap"])
+    return _COMPUTE_CAP_CACHE[key]
 
 
 def gpu_supports_nvfp4() -> bool:

@@ -757,7 +757,11 @@ class AudioEngineManager:
                     try:
                         if self.active_model_name != engine:
                             self.unload_sync()
-                            self.active_model_obj = self._load_tts_sync(engine)
+                            from studio_runtime.model_ledger import observe_weight_load
+                            folder = self.models_dir / AUDIO_ENGINES[engine]["local_subdir"]
+                            with observe_weight_load(folder) as weights:
+                                self.active_model_obj = self._load_tts_sync(engine)
+                            self._tts_weight_receipt = list(weights)
                             self.active_model_name = engine
 
                         backend = self.active_model_obj
@@ -815,6 +819,7 @@ class AudioEngineManager:
                             wav_p = audio_post.write_wav(out_dir / f"{base_name}_raw_v{idx + 1}.wav", wav_np, sample_rate=sr)
                             arr_chk, sr_chk = audio_post.read_wav(wav_p)
                             files.append({
+                                "executed_weights": self._tts_weight_receipt,
                                 "variant": idx + 1,
                                 "seed": vseed,
                                 "raw_wav_path": str(wav_p),

@@ -66,11 +66,77 @@ def _resolve_rel(base_file: str, rel_ref: str) -> str:
     return posixpath.normpath(posixpath.join(base_dir, clean_ref))
 
 
-def _provenance(zf):
+def _attested(ledger):
+    if ledger.get("no_weights") is not True or ledger.get("models") != []:
+        return False
+    if ledger.get("scope") in ("ui_kit", "vfx_kit"):
+        return (ledger.get("generator") == "studio_procedural" and bool(ledger.get("items"))
+                and not ledger.get("source_jobs") and not ledger.get("component_jobs"))
+    engines = ledger.get("engines")
+    takes = ledger.get("takes")
+    return (bool(engines) and engines == ledger.get("cc0_procedural")
+            and set(engines) <= {"procedural_synth", "procedural_music"}
+            and ledger.get("declared_license") == "CC0" and bool(takes)
+            and all(t.get("engine") in engines and not t.get("weights") for t in takes))
+
+
+def _review_blocks(doc, blocks, loop=None):
+    if isinstance(doc, list):
+        for value in doc:
+            _review_blocks(value, blocks, loop)
+    if not isinstance(doc, dict):
+        return
+    if doc.get("human_review_required"):
+        blocks.add("human_review_required")
+    loop = doc.get("loop", loop)
+    if ((loop and doc.get("qa_ok") is False)
+            or (loop is not False and doc.get("loop_seamless") is False)):
+        blocks.add("loop_qa")
+    if ("interior_alpha_holes" in (doc.get("qa_flags") or []) or
+            isinstance(doc.get("interior_alpha_holes"), dict) and doc["interior_alpha_holes"].get("flagged")):
+        blocks.add("interior_mask_hole")
+    for flag in ("interior_mask_hole", "coverage_loss"):
+        if flag in (doc.get("qa_flags") or []) or doc.get("code") == flag or doc.get(flag) is True:
+            blocks.add(flag)
+    for value in doc.values():
+        if isinstance(value, (dict, list)):
+            _review_blocks(value, blocks, loop)
+
+
+def _sheet_blocks(zf, manifest, blocks):
+    # Older clips may predate mask QA. Check shipped cells, not just cached flags.
+    from studio_runtime.visual_review import mask_findings
+    for anim in manifest.get("animations") or []:
+        if not isinstance(anim, dict):
+            continue
+        files = anim.get("files") or {}
+        if not isinstance(files, dict) or not files.get("animation_json"):
+            continue
+        try:
+            frames = json.loads(zf.read(files["animation_json"]))["frames"]
+            if not 1 <= len(frames) <= 96:
+                raise ValueError("invalid frame count")
+            cells = []
+            with Image.open(io.BytesIO(zf.read(files["sheet"]))) as sheet:
+                if sheet.width * sheet.height > 4096 ** 2:
+                    raise ValueError("oversize sheet")
+                for f in frames:
+                    x, y, w, h = (int(f[k]) for k in ("x","y","w","h"))
+                    if not (0 < w <= 1024 and 0 < h <= 1024 and
+                            0 <= x <= sheet.width-w and 0 <= y <= sheet.height-h):
+                        raise ValueError("invalid cell")
+                    cells.append(sheet.crop((x,y,x+w,y+h)))
+            blocks.update(code for _, code, _ in mask_findings(cells))
+        except (KeyError, TypeError, ValueError, OSError, Image.DecompressionBombError):
+            blocks.add("mask_qa_unavailable")
+
+
+def _provenance(zf, blocks):
     """Check recorded evidence independently from the engine resource graph."""
     issues, conflicts, count = [], [], 0
+    attested = False
     for name in zf.namelist():
-        if "/" in name or not name.endswith("_manifest.json"):
+        if "/" in name or not (name.endswith("_manifest.json") or name == "animation_events.json"):
             continue
         try:
             manifest = json.loads(zf.read(name))
@@ -78,6 +144,15 @@ def _provenance(zf):
             continue
         if not isinstance(manifest, dict):
             continue
+        # Legacy derived exports omitted the source hold. Silence cannot establish approval.
+        if name == "materials_manifest.json" and (manifest.get("source_review") or {}).get("review_state") != "approved":
+            blocks.add("human_review_required")
+        if name in ("world_manifest.json", "ui_manifest.json"):
+            components = manifest.get("components") or []
+            if not components or any(not isinstance(c,dict) or c.get("review_state")!="approved" for c in components):
+                blocks.add("human_review_required")
+        _sheet_blocks(zf, manifest, blocks)
+        _review_blocks(manifest, blocks)
         rows = [manifest] if "model_ledger" in manifest else [
             item for section in ("sprites", "animations", "stills")
             for item in (manifest.get(section) or []) if isinstance(item, dict)]
@@ -86,10 +161,18 @@ def _provenance(zf):
             if not isinstance(ledger, dict):
                 issues.append(name + ": unreadable ledger")
                 continue
+            if (ledger.get("scope") == "directional_character" and manifest.get("directions")
+                    and not any(step.get("stage") in {"summary_turnaround", "summary_reroll", "clone", "batch_summary",
+                                                     "pure_mirror", "planar_overhead_relight"}
+                                for step in ledger.get("lineage", []) if isinstance(step, dict))):
+                issues.append(name + ": no evidence for directional views beyond the anchor")
             if ledger.get("missing_receipts") or ledger.get("history_incomplete"):
                 issues.append(name + ": missing parent receipts or edit history")
             if not isinstance(ledger.get("models"), list):
                 issues.append(name + ": missing or invalid model list")
+                continue
+            if _attested(ledger):
+                attested = True
                 continue
             if not ledger.get("models"):
                 issues.append(name + ": no model records")
@@ -100,12 +183,15 @@ def _provenance(zf):
                 count += 1
                 file = str(model.get("file") or "unnamed model")
                 actual, expected = model.get("sha256"), model.get("catalog_sha256")
-                if model.get("verification") in ("mismatch", "unstable") or (actual and expected and actual != expected):
+                if model.get("matches_installation") is False or any(
+                        h != actual for h in model.get("executed_sha256", [])):
+                    conflicts.append(f"{name}: {file} execution/installation SHA-256 conflict")
+                elif model.get("verification") in ("mismatch", "unstable") or (actual and expected and actual != expected):
                     conflicts.append(f"{name}: {file} SHA-256 conflict ({actual} vs {expected})")
                 elif not (isinstance(actual, str) and re.fullmatch("[0-9a-fA-F]{64}", actual) and expected
                           and model.get("declared_license") and model.get("verification") == "matched"):
                     issues.append(name + ": incomplete verification for " + file)
-    if not count:
+    if not count and not attested:
         issues.append("No model hashes to verify. Check the source or procedural attestation.")
     return dict(status="conflict" if conflicts else "review" if issues else "matched",
                 records=count, warnings=sorted(set(issues)), errors=sorted(set(conflicts)))
@@ -159,7 +245,7 @@ def validate_export_pack(zip_path: Path) -> dict[str, Any]:
             try:
                 doc = json.loads(zf.read(fname).decode("utf-8"))
                 checks_passed += 1
-                if isinstance(doc, dict) and fname.endswith("manifest.json"):
+                if isinstance(doc, dict) and (fname.endswith("manifest.json") or fname=="animation_events.json"):
                     manifests.append(doc)
                     if doc.get("target_engine"):
                         detected.add(str(doc["target_engine"]))
@@ -680,9 +766,14 @@ def validate_export_pack(zip_path: Path) -> dict[str, Any]:
 
         if not detected:
             detected.add("generic")
-        provenance = _provenance(zf)
+        blocks = set()
+        provenance = _provenance(zf, blocks)
 
     engine_valid = not errors
+    if not engine_valid:
+        blocks.add("engine")
+    if provenance["status"] != "matched":
+        blocks.add("provenance_" + provenance["status"])
     errors.extend(provenance["errors"])
     warnings.extend(provenance["warnings"])
 
@@ -691,7 +782,8 @@ def validate_export_pack(zip_path: Path) -> dict[str, Any]:
         "valid": len(errors) == 0,
         "engine_valid": engine_valid,
         "provenance": provenance,
-        "release_ready": engine_valid and provenance["status"] == "matched",
+        "release_ready": not blocks,
+        "blockers": sorted(blocks),
         "pack_name": zip_path.name,
         "detected_engines": sorted(detected),
         "checks_passed": checks_passed,

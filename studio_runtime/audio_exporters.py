@@ -69,6 +69,16 @@ def build_godot_wav_import(res_path: str, *, loop: bool = False) -> str:
     )
 
 
+def select_take(takes, take_id="", asset_id=""):
+    if not take_id and not asset_id:
+        return takes
+    rows = [t for t in takes if (not take_id or take_id==t.get("take_id"))
+            and (not asset_id or asset_id in (t.get("take_id"),t.get("asset_id")))]
+    if len(rows)!=1:
+        raise ValueError("Select one existing audio take in this kit")
+    return rows
+
+
 def export_audio_kit_pack(
     audio_kits_root: Path,
     packs_root: Path,
@@ -78,6 +88,7 @@ def export_audio_kit_pack(
     include_wav: bool = True,
     include_ogg: bool = True,
     approved_only: bool = False,
+    take_id: str = "", asset_id: str = "",
     allow_non_commercial: bool = False,
     godot_res_root: str = "",
     pack_name: str = "",
@@ -94,7 +105,7 @@ def export_audio_kit_pack(
         raise FileNotFoundError(f"Audio kit not found: {kit_id}")
 
     kit_dir = audio_kit.safe_audio_dir(audio_kits_root, kit["id"])
-    takes = list(kit.get("takes") or [])
+    takes = select_take(list(kit.get("takes") or []), take_id, asset_id)
     if approved_only:
         selected = [t for t in takes if t.get("review_state") == "approved"]
         if not selected:

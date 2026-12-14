@@ -300,12 +300,77 @@ def direction_table_for(archetype: str) -> dict[str, str]:
     return _DIR_DESCRIPTIONS
 
 
+COMPASS = ("n","ne","e","se","s","sw","w","nw")
+
+
+def overhead_view(image, source, target):
+    angle = 45*(COMPASS.index(source)-COMPASS.index(target))
+    return image.rotate(angle, resample=Image.Resampling.BICUBIC, expand=True)
+
+
+def planar_views(anchor, source, directions, size):
+    """One common fit. Rotate albedo and coverage together, never reflect anatomy."""
+    import numpy as np
+    from scipy.ndimage import distance_transform_edt, gaussian_filter
+
+    rgba = anchor.convert("RGBA")
+    xy = np.argwhere(np.asarray(rgba)[:, :, 3] > 0)
+    if not len(xy):
+        raise ValueError("Overhead anchor is empty")
+    center = np.array([rgba.height, rgba.width]) / 2
+    # Keep the registered centre, including any intentionally asymmetric reach.
+    extent = np.max(np.abs(xy + .5 - center))
+    if any((COMPASS.index(d)-COMPASS.index(source)) % 2 for d in directions):
+        extent = max(extent, np.abs(xy + .5 - center).sum(axis=1).max()/np.sqrt(2))
+    scale = min(size/max(rgba.size), (size/2-2)/max(1,extent))
+    dims = tuple(max(1,round(v*scale)) for v in rgba.size)
+    base = Image.new("RGBA",(size,size))
+    base.paste(rgba.resize(dims, Image.Resampling.LANCZOS), tuple((size-v)//2 for v in dims))
+    # Estimate surface normals from a smooth silhouette relief. Subtract the
+    # rotated fill before adding the screen-fixed top-left key. Alpha is immutable.
+    alpha = np.asarray(base)[:,:,3]
+    height = gaussian_filter(distance_transform_edt(alpha>=128), max(1,size/55))
+    gy,gx = np.gradient(height)
+    light = (gx+gy)/np.sqrt(2*(1+gx*gx+gy*gy))
+    albedo = np.asarray(base)[:,:,:3]/(1+.115*light[:,:,None])
+    shade = Image.fromarray(np.uint8(np.clip(albedo.round(),0,255)))
+    result = {}
+    for d in directions:
+        angle = 45*(COMPASS.index(source)-COMPASS.index(d))
+        rotated = base.rotate(angle,resample=Image.Resampling.BICUBIC)
+        if not angle:
+            result[d] = base.copy()
+            continue
+        y,x = np.gradient(np.rot90(height, angle//90) if angle%90==0 else
+                          np.asarray(Image.fromarray(height.astype("float32")).rotate(angle,resample=Image.Resampling.BICUBIC)))
+        key = (x+y)/np.sqrt(2*(1+x*x+y*y))
+        unlit = shade.copy()
+        unlit.putalpha(base.getchannel("A"))
+        rgb = np.asarray(unlit.rotate(angle,resample=Image.Resampling.BICUBIC))[:,:,:3]
+        arr = np.array(rotated)
+        arr[:,:,:3] = np.clip(np.rint(rgb*(1+.115*key[:,:,None])),0,255)
+        result[d] = Image.fromarray(arr)
+    return result
+
+
+def overhead_prompt(d):
+    heading = ("north, top", "north-east, top right", "east, right", "south-east, lower right",
+               "south, bottom", "south-west, lower left", "west, left", "north-west, upper left")[COMPASS.index(d)]
+    return ("90-degree straight-down bird's-eye view. Facing " + heading +
+            " edge of the frame. Match image 1 exactly in pitch, compass heading and silhouette. "
+            "Only the crown of the head and tops of shoulders visible, everything below occluded. "
+            "Preserve costume, asymmetry, palette and forward cues. One centered overhead unit on uniform solid #1B1E24 flat matte background.")
+
+
 def build_directional_turnaround_prompts(
     identity: dict[str, Any] | None,
     directions: list[str] | tuple[str, ...],
-    text_hint: str = "",
+    text_hint: str = "", camera_lock: str = "",
 ) -> tuple[dict[str, str], str]:
     """Build genre-agnostic turnaround prompts locking identity across requested compass directions."""
+    if "straight-down" in camera_lock or camera_lock in ("overhead","overhead_90_character"):
+        return ({d:overhead_prompt(d) for d in directions},
+                "side view, visible face, legs, front torso, upright, standing, horizon, perspective, profile, extra figures, text, shadows")
     if identity:
         lock_text, neg_text = character_identity._identity_lock_clauses(identity)
     else:
@@ -902,6 +967,56 @@ def measure_head_region_similarity(path_a: Path, path_b: Path, *, top_frac: floa
     }
 
 
+def check_matrix(folder, kit):
+    """Validate the full contract against disk even after a one-direction retry."""
+    missing = []
+    def path(row,key):
+        p = (folder/row[key]).resolve()
+        if not p.is_relative_to(folder.resolve()) or not p.is_file():
+            raise ValueError(key)
+        return p
+    def validate(row,clip=False):
+        try:
+            if row.get("status","ready") not in ("ready","complete","generated"):
+                return False
+            with Image.open(path(row,"sheet_file" if clip else "file")) as image:
+                alpha = image.convert("RGBA").getchannel("A")
+                if not clip:
+                    return bool(alpha.getbbox())
+                meta = json.loads(path(row,"anim_json_file").read_text(encoding="utf8"))
+                frames = meta["frames"]
+                if not frames or len(frames)!=row["frame_count"] or len(frames)!=meta["frameCount"]:
+                    return False
+                for f in frames:
+                    x,y,w,h = (f[k] for k in ("x","y","w","h"))
+                    if ((w,h)!=(meta["cellWidth"],meta["cellHeight"]) or min(x,y)<0 or
+                            x+w>image.width or y+h>image.height or not alpha.crop((x,y,x+w,y+h)).getbbox()):
+                        return False
+                return True
+        except (OSError,ValueError,TypeError,KeyError):
+            return False
+    directions = kit.get("directions_list") or []
+    if not directions:
+        missing.append("directions")
+    for d in directions:
+        views = [v for v in kit.get("directions",[]) if v.get("direction")==d]
+        if len(views)!=1 or not validate(views[0]):
+            missing.append("dir_"+d)
+        for action in kit.get("actions") or []:
+            name = f"{action}_{d}"
+            clips = [c for c in kit.get("clips",[]) if c.get("clip_name")==name
+                     and c.get("direction")==d and c.get("action")==action]
+            if len(clips)!=1 or not validate(clips[0],True):
+                missing.append(name)
+    kit["matrix"] = dict(complete=not missing,missing=missing)
+    if missing and kit.get("status")=="ready":
+        kit["status"]="partial"
+    kit["release_ready"] = bool(not missing and kit.get("status")=="ready" and
+        kit.get("review_state")=="approved" and not (kit.get("qa_summary") or {}).get("flags")
+        and not (kit.get("turnaround_review") or {}).get("hold"))
+    return kit["matrix"]
+
+
 def run_directional_character_qa(kit_dir: Path, kit: dict[str, Any]) -> dict[str, Any]:
     """Evaluate scale spread, RGB drift, angle collapse, edge clipping, and action motion across directions."""
     flags: list[str] = []
@@ -1082,7 +1197,8 @@ def run_directional_character_qa(kit_dir: Path, kit: dict[str, Any]) -> dict[str
                      for f in aj.get("frames", [])]
         if cells:
             reference = dir_paths_by_id.get(clip.get("direction"))
-            visual_review.attach(aqa, visual_review.motion(cells, cname, reference, aj.get("bodyType") or body_archetype))
+            visual_review.attach(aqa, visual_review.motion(cells, cname, reference, aj.get("bodyType") or body_archetype,
+                "" if "straight-down" in kit.get("camera_lock","") else clip.get("direction",""),aj.get("topEdgeAlphaPixels")))
         shared_qa_flags.update(aqa.get("qa_flags") or [])
         csrc = str(clip.get("source_kind") or "")
         motion_source = clip.get("motion_source") or aj.get("motionSource")
@@ -1201,6 +1317,7 @@ def run_directional_character_qa(kit_dir: Path, kit: dict[str, Any]) -> dict[str
         "direction_metrics": dir_metrics,
         "human_review_required": True,
     }
+    check_matrix(kit_dir, kit)
     return kit
 
 
@@ -1336,6 +1453,8 @@ def create_directional_kit(
     direction_mode: str = "4dir",
     actions: list[str] | None = None,
     auto_mirror: bool | None = None,
+    symmetric: bool = False,
+    camera_lock: str = "",
     reuse_hero_for_dir: bool = True,
     hero_facing: str = "e",
     anim_mode: str = "fast_procedural",
@@ -1425,6 +1544,14 @@ def create_directional_kit(
     )
     eff_auto_mirror = (not asym_detected) if auto_mirror is None else bool(auto_mirror)
 
+    overhead = "straight-down" in camera_lock or camera_lock in ("overhead","overhead_90_character")
+    if overhead:
+        eff_auto_mirror = False
+    elif symmetric:
+        eff_auto_mirror = True
+    elif auto_mirror is None and generate_gpu and hf in ("e","w"):
+        eff_auto_mirror = False
+    planar = planar_views(hero_im,hf,directions,csz) if overhead and not generate_gpu else {}
     _, mirror_map = compute_unique_directions(
         directions, auto_mirror=eff_auto_mirror, reuse_hero_for_dir=bool(reuse_hero_for_dir), hero_facing=hf
     )
@@ -1434,7 +1561,10 @@ def create_directional_kit(
     for d in directions:
         rel = f"assets/directions/dir_{d}.png"
         if not generate_gpu:
-            if d in mirror_map:
+            if overhead:
+                im = planar[d]
+                src_kind = "planar_overhead_relight"
+            elif d in mirror_map:
                 src_d = mirror_map[d]
                 im = mirror_sprite_horizontal(dir_imgs.get(src_d, hero_im))
                 src_kind = f"mirrored_{src_d}"
@@ -1496,6 +1626,7 @@ def create_directional_kit(
         "directions_list": list(directions),
         "actions": acts,
         "auto_mirror": eff_auto_mirror,
+        "symmetric": symmetric, "camera_lock": camera_lock,
         "asymmetric_equipment_detected": asym_detected,
         "reuse_hero_for_dir": bool(reuse_hero_for_dir),
         "hero_facing": hf,
@@ -1537,6 +1668,8 @@ def get_directional_kit(dir_root: Path, kit_id: str) -> dict[str, Any] | None:
     if not isinstance(data, dict):
         return None
     data["id"] = str(data.get("id") or kit_id)
+    if data.get("status")=="ready":
+        check_matrix(kdir,data)
     return _hydrate_directional_kit(dir_root, data)
 
 
@@ -1699,9 +1832,47 @@ def _oklab_to_srgb_gamut(lab: np.ndarray) -> np.ndarray:
     return np.clip(srgb * 255.0, 0.0, 255.0).astype(np.float32)
 
 
+def garment_region(im, cell_size=None):
+    """Conservative torso interior per cell. Exclude head, hairline, hands and boots."""
+    from scipy import ndimage
+    rgba = np.asarray(im.convert("RGBA"))
+    alpha = rgba[:,:,3]
+    region = np.zeros_like(alpha, dtype=bool)
+    step = cell_size or max(im.size)
+    for y in range(0, im.height, step):
+        for x in range(0, im.width, step):
+            yy, xx = np.where(alpha[y:y+step, x:x+step] >= 128)
+            if not xx.size:
+                continue
+            w, h = np.ptp(xx)+1, np.ptp(yy)+1
+            # Exclude narrow extremities and the head even when they share the coat hue.
+            inside = ((yy-yy.min() >= .48*h) & (yy-yy.min() < .77*h) &
+                      (xx-xx.min() >= .20*w) & (xx-xx.min() < .80*w))
+            # Protect connected locks of hair and exposed skin continuing from the
+            # head into the torso. Separate patches of the same pigment remain editable.
+            tile = rgba[y:y+step, x:x+step]
+            opaque = tile[:,:,3] >= 128
+            quant = tile[:,:,:3].astype(np.int32) // 24
+            pigment = quant @ np.array([121,11,1], dtype=np.int32)
+            head = (yy-yy.min() < .42*h)
+            candidates = np.intersect1d(pigment[yy[head],xx[head]], pigment[yy[inside],xx[inside]])
+            protected = np.zeros_like(opaque)
+            for color in candidates:
+                match = (pigment == color) & opaque
+                seeds = match.copy()
+                seeds[round(yy.min()+.42*h):] = False
+                connected = ndimage.binary_propagation(seeds, mask=match)
+                if connected.sum() < .30 * xx.size:
+                    protected |= connected
+            inside &= ~protected[yy,xx]
+            region[y+yy[inside], x+xx[inside]] = True
+    return region
+
+
 def _recolor_sprite_image(
     im: Image.Image,
     *,
+    garment_mask=None, protected_mask=None, garment_only=False, cell_size=None,
     hue_shift_deg: float = 0.0,
     saturation_scale: float = 1.0,
     lightness_delta: float = 0.0,
@@ -1740,7 +1911,18 @@ def _recolor_sprite_image(
             w_t = w_full[target][:, None]
             blended = orig_pts * (1.0 - w_t) + recolored * w_t
             arr[:, :, :3][target] = np.clip(np.rint(blended), 0, 255).astype(np.uint8)
-    arr[alpha == 0, :3] = 0
+    original = np.asarray(im.convert("RGBA"))
+    allowed = original[:,:,3] > 0
+    if garment_only and garment_mask is None:
+        garment_mask = garment_region(im, cell_size)
+    for mask, invert in ((garment_mask, False), (protected_mask, True)):
+        if mask is not None:
+            m = np.asarray(mask, dtype=bool)
+            if m.shape != allowed.shape:
+                raise ValueError("Recolour mask must match sprite dimensions")
+            allowed &= ~m if invert else m
+    arr[~allowed] = original[~allowed]
+    arr[:,:,3] = original[:,:,3]
     return Image.fromarray(arr, "RGBA")
 
 
@@ -1752,6 +1934,7 @@ def clone_directional_kit(
     kit_id: str | None = None,
     project_id: str | None = None,
     description: str = "",
+    garment_only: bool | None = None,
     hue_shift_deg: float = 0.0,
     saturation_scale: float = 1.0,
     lightness_delta: float = 0.0,
@@ -1765,6 +1948,8 @@ def clone_directional_kit(
     if src is None:
         raise FileNotFoundError(f"Unknown directional character kit: {source_kit_id}")
     src_dir = safe_dir_kit_dir(dir_root, src["id"])
+    from studio_runtime import model_ledger
+    parent_receipt = model_ledger.freeze_parent(src, dir_root.parent / "studio_jobs", src_dir)
     clean_name = str(name or f"{src['name']} Variant").strip()
     if not clean_name:
         raise ValueError("Clone name cannot be empty")
@@ -1787,6 +1972,7 @@ def clone_directional_kit(
     (dst_dir / "assets" / "animations").mkdir(parents=True, exist_ok=True)
 
     recolor_kw: dict[str, Any] = {
+        "garment_only": bool(color_map) if garment_only is None else garment_only,
         "hue_shift_deg": float(hue_shift_deg or 0.0),
         "saturation_scale": float(saturation_scale if saturation_scale is not None else 1.0),
         "lightness_delta": float(lightness_delta or 0.0),
@@ -1840,7 +2026,7 @@ def clone_directional_kit(
         if not src_sheet_p.is_file():
             continue
         with Image.open(src_sheet_p) as shim:
-            rec_sheet = _recolor_sprite_image(shim, **recolor_kw)
+            rec_sheet = _recolor_sprite_image(shim, cell_size=csz, **recolor_kw)
         _save_png_atomic(rec_sheet, dst_dir / sheet_rel)
         if src_aj_p.is_file():
             aj_data = json.loads(src_aj_p.read_text(encoding="utf-8"))
@@ -1871,7 +2057,9 @@ def clone_directional_kit(
         "source_job_id": src.get("source_job_id"),
         "source_file": src.get("source_file"),
         "cloned_from": src["id"],
+        "parent_receipt": parent_receipt,
         "clone_params": {
+            "garment_only": recolor_kw["garment_only"],
             "hue_shift_deg": recolor_kw["hue_shift_deg"],
             "saturation_scale": recolor_kw["saturation_scale"],
             "lightness_delta": recolor_kw["lightness_delta"],

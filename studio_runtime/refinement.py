@@ -620,8 +620,9 @@ def normalize_refinement_ops(raw: dict[str, Any] | None) -> dict[str, Any]:
         for s in strokes_in[:4000]:
             if not isinstance(s, dict):
                 continue
-            sx = max(0.0, min(1.0, float(s.get("x", 0.5))))
-            sy = max(0.0, min(1.0, float(s.get("y", 0.5))))
+            sx, sy = float(s.get("x", 0.5)), float(s.get("y", 0.5))
+            if not (0 <= sx <= 1 and 0 <= sy <= 1):
+                raise ValueError("Brush x and y must be normalized coordinates from 0 to 1")
             sr = max(0.004, min(0.25, float(s.get("r", 0.04))))
             clean_strokes.append({"x": round(sx, 4), "y": round(sy, 4), "r": round(sr, 4)})
     d["erase_strokes"] = clean_strokes

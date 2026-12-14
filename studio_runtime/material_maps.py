@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import shutil
 import time
+import tempfile
 from typing import Any
 import zipfile
 
@@ -752,6 +753,7 @@ def generate_material_maps(
     params: dict[str, Any] | None = None,
     lights: list[dict[str, Any]] | None = None,
     save: bool = True,
+    _destination: Path | None = None,
 ) -> dict[str, Any]:
     """Generate and optionally persist sidecar Normal, Height, Emissive, Roughness & Lit preview PNGs."""
     ctx = refinement._resolve_target_context(roots, target)
@@ -809,7 +811,7 @@ def generate_material_maps(
         invert_y=bool(cfg.get("invert_y", False)),
     )
 
-    mdir = _material_sidecar_dir(ctx)
+    mdir = _destination or _material_sidecar_dir(ctx)
     now = _now_iso()
     record = {
         "schema_version": 1,
@@ -1229,6 +1231,62 @@ def _unity_tex_meta(
     return "\n".join(lines)
 
 
+def _saved_revision(mdir, diffuse_sha, size):
+    """Only use complete Workbench revisions for the exact exported albedo."""
+    path = mdir / "materials.json"
+    if not path.is_file():
+        return None
+    record = json.loads(path.read_text(encoding="utf-8"))
+    if record.get("source_sha256") != diffuse_sha:
+        return None
+    channels = ["normal", "height", "roughness"]
+    if "emissive" in record["files"]:
+        channels.append("emissive")
+    hashes = {}
+    for channel in channels:
+        file = mdir / (channel + ".png")
+        if not file.is_file() or file.is_symlink():
+            raise ValueError(f"Saved {channel} map missing. Check the Workbench revision.")
+        with Image.open(file) as im:
+            if im.size != size:
+                raise ValueError(f"Saved {channel} map has the wrong dimensions.")
+        hashes[channel] = _file_sha256(file)
+    return record, dict(action="workbench_material_maps", source_sha256=diffuse_sha,
+                        asset_id=record["target"]["item_id"], job_id=record["target"]["source_id"],
+                        painted_channels=record.get("custom_painted_channels", []),
+                        saved_at=record.get("updated_at", record.get("generated_at")), map_sha256=hashes)
+
+
+def _checked_copy(src, dst, digest):
+    shutil.copyfile(src, dst)
+    if _file_sha256(dst) != digest:
+        raise ValueError("Workbench maps changed during export. Retry after saving.")
+
+
+def attach_saved_maps(job, asset_id, diffuse, pack_dir, record):
+    ctx = dict(root_dir=job, item_id=asset_id,
+               target_type="job_animation" if asset_id.startswith("anim:") else "job_still")
+    mdir = _material_sidecar_dir(ctx)
+    if not mdir.is_dir():
+        return
+    with Image.open(diffuse) as image:
+        saved = _saved_revision(mdir, _file_sha256(diffuse), image.size)
+    if not saved:
+        record["material_status"] = "stale_or_repacked"
+        return
+    _, edit = saved
+    folder = pack_dir / "workbench" / ctx["target_type"] / diffuse.stem
+    folder.mkdir(parents=True, exist_ok=True)
+    paths = {}
+    for channel, digest in edit["map_sha256"].items():
+        dest = folder / f"{diffuse.stem}_{channel}.png"
+        _checked_copy(mdir / (channel + ".png"), dest, digest)
+        paths[channel] = dest.relative_to(pack_dir).as_posix()
+    record["material_maps"] = paths
+    ledger = record["model_ledger"]
+    record["model_ledger"] = dict(ledger, lineage=[*ledger.get("lineage", []), edit])
+
+
 def export_material_bundle(
     roots: dict[str, Path],
     packs_root: Path,
@@ -1245,9 +1303,29 @@ def export_material_bundle(
         raise ValueError(f"Unsupported target_engine {engine!r}; supported: {SUPPORTED_ENGINES}")
 
     ctx = refinement._resolve_target_context(roots, target)
-    gen = generate_material_maps(roots, target, params=params, save=True)
-    mdir = _material_sidecar_dir(ctx)
     src_info = _resolve_live_source(ctx)
+    original = _material_sidecar_dir(ctx)
+    saved = _saved_revision(original, src_info["source_sha256"], src_info["albedo"].size)
+    # Snapshot the channels once so Unity and the common texture folder agree.
+    with tempfile.TemporaryDirectory(prefix="studio-maps-") as scratch:
+        mdir = Path(scratch)
+        edit = None
+        if saved:
+            gen, edit = saved
+            for channel, digest in edit["map_sha256"].items():
+                file = channel + ".png"
+                _checked_copy(original / file, mdir / file, digest)
+            shutil.copyfile(original / "lit_preview.png", mdir / "lit_preview.png")
+        else:
+            gen = generate_material_maps(roots, target, params=params, save=True, _destination=mdir)
+            if gen["source_sha256"] != src_info["source_sha256"]:
+                raise ValueError("Diffuse changed during material export. Please retry.")
+        warnings = (["Saved Workbench maps override the supplied material parameters for this diffuse revision."]
+                    if saved and params else [])
+        return _write_bundle(roots, packs_root, ctx, src_info, mdir, gen, edit, engine, godot_res_root, pack_name, warnings)
+
+
+def _write_bundle(roots, packs_root, ctx, src_info, mdir, gen, edit, engine, godot_res_root, pack_name, warnings):
 
     raw_item = re.sub(r"^(still|anim):", "", str(ctx["item_id"]))
     slug = _sanitize_slug(pack_name or raw_item)[:18].strip("_-") or "mat_asset"
@@ -1726,6 +1804,8 @@ public static class SetupURP2DMaterial_{pascal}
 
     from studio_runtime import model_ledger
     manifest = {
+        "source_review": model_ledger.material_review(ctx),
+        "warnings": warnings,
         "model_ledger": model_ledger.derived("material", ctx, roots.get("jobs_root", packs_root.parent / "studio_jobs"), [ctx["item_id"]]),
         "schema_version": 1,
         "pack_id": pack_id,
@@ -1744,6 +1824,9 @@ public static class SetupURP2DMaterial_{pascal}
         },
         "engine_files": engine_files,
     }
+    if edit:
+        ledger = manifest["model_ledger"]
+        ledger.setdefault("lineage", []).append(edit)
     (pack_dir / "materials_manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
 
     zip_path = packs_root / f"{pack_id}.zip"
@@ -1754,7 +1837,7 @@ public static class SetupURP2DMaterial_{pascal}
             zf.write(p, arc, compress_type=export_formats.zip_compression_for(arc))
 
     return {
-        "ok": True,
+        "ok": True, "warnings": warnings,
         "pack_id": pack_id,
         "target_engine": engine,
         "pack_dir": f"output/packs/{pack_id}",

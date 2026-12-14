@@ -2783,12 +2783,13 @@ def query_gpu_mem_used_mb(base_url: str | None = None) -> int | None:
     except Exception:
         pass
     try:
+        from studio_runtime.gpu_select import smi_command
         out = subprocess.check_output(
-            ["nvidia-smi", "--query-gpu=memory.used", "--format=csv,noheader,nounits"],
+            [*smi_command(), "--query-gpu=memory.used", "--format=csv,noheader,nounits"],
             text=True,
             timeout=3,
         )
-        val = int(out.strip().splitlines()[0])
+        val = int(out.strip())
         return val if 0 <= val < 1_000_000 else None
     except Exception:
         return None
@@ -6132,6 +6133,9 @@ def cmd_batch(args: argparse.Namespace) -> int:
     )
 
     stills_res = stills_info["items"]
+    if manifest.get("portraitStrip"):
+        from studio_runtime.camera import finish_strip
+        finish_strip(stills_res, manifest_path.parent, manifest.get("portraitEyeRows"))
     stills_wall = stills_info["wall_s"]
     fusions_res = fusions_info["items"]
     fusions_wall = fusions_info["wall_s"]

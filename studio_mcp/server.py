@@ -18,12 +18,13 @@ from urllib.parse import quote, urlencode, urlsplit
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+from studio_runtime.camera import ANGLES, ORIENTATIONS
 from studio_runtime.log_summary import _redact_log_line, readable_log_tail
 
 STUDIO_URL = os.environ.get("GAME_ASSET_STUDIO_URL", "http://127.0.0.1:8190").rstrip("/")
 HTTP_TIMEOUT = float(os.environ.get("GAME_ASSET_STUDIO_TIMEOUT", "300"))
 SERVER_NAME = "game-asset-studio"
-SERVER_VERSION = "1.3.1"
+SERVER_VERSION = "1.3.2"
 SUPPORTED_PROTOCOL_VERSIONS = {"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"}
 _CONN_LOCAL = threading.local()
 _KEEPALIVE_MAX_IDLE_S = 25.0
@@ -225,7 +226,7 @@ _MOTION_BODY = {
 TOOLS: list[dict[str, Any]] = [
     {
         "name": "get_studio_status",
-        "description": "Check GameAssetStudio telemetry, RTX GPU/VRAM status, ComfyUI readiness, active batch job, FIFO queue state, and exported packs.",
+        "description": "Check GameAssetStudio telemetry, RTX GPU/VRAM status, ComfyUI readiness, active batch job, model-affinity queue state, and exported packs.",
         "inputSchema": {
             "type": "object",
             "properties": STATUS_OPTIONS,
@@ -293,10 +294,16 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "generate_stills",
-        "description": "Queue a stills batch job (runs immediately if idle, or enqueues into the persistent FIFO queue). Enforces safety limit above 24 items unless confirm_large_batch=true.",
+        "description": "Queue a stills batch job (runs immediately if idle, or enqueues into the persistent queue with bounded model affinity). Enforces safety limit above 24 items unless confirm_large_batch=true.",
         "inputSchema": {
             "type": "object",
             "properties": {
+                "camera_angle": {"type":"string","enum":["auto", *ANGLES]},
+                "camera_orientation": {"type":"string","enum":list(ORIENTATIONS)},
+                "portrait_reference": {"type": "string", "enum": ["auto", "full_body", "bust"], "default": "auto",
+                                       "description": "Frame the reference for character portraits. Choose bust to skip cropping or full_body to force it."},
+                "portrait_mode": {"type":"string","enum":["bust","strip"],"description":"character_portrait.json with ref_job_id and ref_file. Other profiles include topdown_34_prop_sprite, sideview_prop_sprite, isometric_prop_sprite, overhead_90_character."},
+                "portrait_eye_rows": {"type":"array","items":{"type":"integer","minimum":1},"minItems":4,"maxItems":4},
                 "export_size": {"type": "integer", "minimum": 64, "maximum": 2048, "description": "Override the profile cutout size."},
                 "export_sizes": {"type": "object", "additionalProperties": {"type": "integer", "minimum": 64, "maximum": 2048}, "description": "Per-item cutout sizes by prompt name."},
                 "prompts": {
@@ -477,7 +484,7 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "get_job_status",
-        "description": "Get live execution status, FIFO queue state, and (when job_id is supplied) generated assets, edge-clip flags, review states, and local output paths.",
+        "description": "Get live execution status, model-affinity queue state, and (when job_id is supplied) generated assets, edge-clip flags, review states, and local output paths.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -489,11 +496,12 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "wait_for_job",
-        "description": "Block/poll internally until a queued or active job_id finishes (or timeout_s expires before typical MCP RPC limits), then return its final status, generated file_paths, review counts, and log tail in a single turn.",
+        "description": "Block/poll internally until a queued or active job_id finishes (or timeout_s expires before typical MCP RPC limits), then return its dispatch group, status, generated file_paths, review counts, and log tail in a single turn.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "job_id": {"type": "string"},
+                "project_id": {"type": "string", "description": "Restrict status to the owning project."},
                 "timeout_s": {"type": "number", "minimum": 5, "maximum": 600, "default": 120},
                 "poll_interval_s": {"type": "number", "minimum": 0.2, "maximum": 10, "default": 3},
             },
@@ -559,8 +567,14 @@ TOOLS: list[dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {
+                "accessory_side": {"type":"string", "enum":["auto","left","right"], "description":"Lock the accessory to this screen side."},
+                "equipment_free": {"type":"boolean", "description":"Body and clothes only, without equipment."},
                 "animation_mode": {"type":"string","enum":["fluid_video","keyframe_sprites"]},
-                "key_action": {"type":"string","enum":["walk","run","attack","tap","ram","jump","land","hurt","idle"]},
+                "key_action": {"type":"string","enum":["idle","walk","run","jump","land","crouch","dash","punch",
+                    "kick","slash","thrust","cast","block","interact","death","hurt","walk_cycle","ko","attack","tap","ram","strike"]},
+                "pose_beats": {"type":"array","minItems":4,"maxItems":6,"items":{"type":"string","minLength":1,"maxLength":240},
+                    "description":"One authored pose per frame in Keyframe Sprites. The selected action supplies the movement guide."},
+                "facing": {"type":"string","enum":["e","w","east","west","left","right","n","s","ne","nw","se","sw"]},
                 "operation": {"type":"string","enum":["generate","reroll","span"],"description":"Repair creates a separate job in the same project. Select a sheet PNG and confirm its neighbouring endpoint frames before submitting a span."},
                 "start_frame": {"type":"integer","minimum":0,"description":"Zero-based frame to reroll or first damaged frame."},
                 "end_frame": {"type":"integer","minimum":0,"description":"Last damaged frame, inclusive."},
@@ -733,6 +747,19 @@ TOOLS: list[dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {
+                "godot_layout": {
+                    "type":"object",
+                    "description":"Opt in to offline texture retargeting. Read a snapshot under output/retarget_inputs/<target_id>. Use job_id as the source folder ID. Dry run by default.",
+                    "required":["target_id","targets"],
+                    "properties":{
+                        "target_id":{"type":"string","pattern":"^[A-Za-z0-9_-]+$"},
+                        "source_kind":{"type":"string","enum":["job","pack"]},
+                        "dry_run":{"type":"boolean","default":True},
+                        "resources":{"type":"array","items":{"type":"string"}},
+                        "targets":{"type":"array","items":{"type":"object","required":["kind","path"],
+                            "properties":{"path":{"type":"string"},"kind":{"enum":["sheet","overlay","atlas","patch","light"]}}}}
+                    }
+                },
                 "wrap_backdrops": {"type": "boolean", "description": "Repair horizontal wrap on full-bleed backdrops in the exported copy. Keep the original if the seam check still fails."},
                 "job_id": {"type": "string"},
                 "asset_ids": {"type": "array", "items": {"type": "string"}},
@@ -1449,7 +1476,7 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "batch_generate_sfx",
-        "description": "Generate a themed multi-cue game SFX pack in a single FIFO audio job with ComfyUI GPU mutual exclusion and per-take Audio QA.",
+        "description": "Generate a themed multi-cue game SFX pack in a single queued audio job with ComfyUI GPU mutual exclusion and per-take Audio QA.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1618,7 +1645,7 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "batch_generate_dialogue",
-        "description": "Batch-generate a multi-line character dialogue script with per-line emotion and delivery styles in one FIFO job.",
+        "description": "Batch-generate a multi-line character dialogue script with per-line emotion and delivery styles in one queued job.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -2315,6 +2342,7 @@ TOOLS: list[dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {
+                "camera_angle": {"type":"string","enum":["auto", *ANGLES]},
                 "name": {"type": "string"},
                 "kit_id": {"type": "string", "default": ""},
                 "description": {"type": "string", "default": ""},
@@ -2324,6 +2352,7 @@ TOOLS: list[dict[str, Any]] = [
                 "source_file": {"type": "string", "default": ""},
                 "direction_mode": {"type": "string", "enum": ["2dir", "4dir", "8dir"], "default": "4dir"},
                 "actions": {"type": "array", "items": {"type": "string"}, "default": ["idle", "walk"]},
+                "symmetric": {"type": "boolean", "description": "Exact lateral mirror for symmetric costumes. Overhead always rotates."},
                 "auto_mirror": {"type": "boolean", "description": "When omitted, automatically disables mirroring for asymmetric/handed gear."},
                 "reuse_hero_for_dir": {"type": "boolean", "default": True},
                 "hero_facing": {"type": "string", "enum": ["s", "se", "e", "ne", "n", "nw", "w", "sw"], "default": "e"},
@@ -2331,7 +2360,7 @@ TOOLS: list[dict[str, Any]] = [
                 "body_type": {"type":"string","enum":["auto","humanoid","quadruped","multi_legged"]},
                 "cell_size": {"type": "integer", "minimum": 64, "maximum": 512, "default": 256},
                 "fps": {"type": "integer", "minimum": 4, "maximum": 30, "default": 12},
-                "quality_tier": {"type": "string", "enum": ["fast480", "high20"], "description": "Wan motion only. fast480 uses 480px and 4 steps. high20 uses 640px and 20 steps. Omit to follow legacy turnaround settings."},
+                "quality_tier": {"type": "string", "enum": ["fast480", "high20"], "description": "high20 uses 20-step Qwen turnarounds and keyframes without Lightning, or 640px 20-step Wan motion. fast480 is draft motion. Omit for legacy settings."},
                 "target_frames": {"type": "integer", "minimum": 4, "maximum": 48, "default": 8},
                 "pixel_crisp": {"type": "boolean", "default": False},
                 "generate_gpu": {"type": "boolean", "default": True},
@@ -2379,7 +2408,7 @@ TOOLS: list[dict[str, Any]] = [
                 "anim_mode": {"type": "string", "enum": ["gpu_wan", "fast_procedural", "keyframe_sprites"], "default": "gpu_wan"},
                 "cell_size": {"type": "integer", "minimum": 64, "maximum": 512, "default": 256},
                 "fps": {"type": "integer", "minimum": 4, "maximum": 30, "default": 12},
-                "quality_tier": {"type": "string", "enum": ["fast480", "high20"], "description": "Wan motion only. fast480 uses 480px and 4 steps. high20 uses 640px and 20 steps. Omit to follow legacy turnaround settings."},
+                "quality_tier": {"type": "string", "enum": ["fast480", "high20"], "description": "high20 uses 20-step Qwen turnarounds and keyframes without Lightning, or 640px 20-step Wan motion. fast480 is draft motion. Omit for legacy settings."},
                 "target_frames": {"type": "integer", "minimum": 4, "maximum": 48, "default": 8},
                 "pixel_crisp": {"type": "boolean", "default": False},
                 "generate_gpu": {"type": "boolean", "default": True},
@@ -2397,6 +2426,7 @@ TOOLS: list[dict[str, Any]] = [
             "type": "object",
             "properties": {
                 "kit_id": {"type": "string"},
+                "resume_digest": {"type":"string","description":"After explicit review, pass turnaround_review.digest to start all clips instead of rerolling direction."},
                 "direction": {"type": "string", "enum": ["s", "se", "e", "ne", "n", "nw", "w", "sw"]},
                 "seed": {"type": "integer", "default": 21701},
                 "tier": {"type": "string", "enum": ["fast8", "pbr20"], "default": "fast8"},
@@ -2506,6 +2536,7 @@ TOOLS: list[dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {
+                "garment_only": {"type":"boolean","description":"Protect head and extremities using a torso mask. Defaults on for colour maps."},
                 "source_kit_id": {"type": "string", "description": "Source directional character kit ID to clone."},
                 "name": {"type": "string", "description": "Display name for the cloned character variant."},
                 "kit_id": {"type": "string", "default": ""},
@@ -2767,6 +2798,27 @@ TOOLS: list[dict[str, Any]] = [
 ]
 
 
+for _entry in TOOLS:
+    _properties = _entry["inputSchema"].get("properties", {})
+    if _entry["name"]=="export_audio_pack":
+        for _key in ("take_id","asset_id"):
+            _properties[_key]={"type":"string","description":"Export only this take, including its QA and weight evidence."}
+    if _entry["name"]=="import_sprite_sheet_animation":
+        _properties["cell_sources"]={"type":"array","description":"In input order, one parent per cell or null for external.",
+            "items":{"type":["object","null"],"properties":{"job_id":{"type":"string"},
+                     "file":{"type":"string"},"asset_id":{"type":"string"}},"required":["job_id","file"]}}
+    if "design_system" in _properties:
+        _properties["design_system"]["properties"]={"geometry_style":{"type":"string",
+            "enum":["ornate_bevel","tactical_chamfer","soft_rounded","flat_minimal","pixel_crisp"]}}
+    if _entry["name"] in {"animate_sprite", "generate_directional_character", "regenerate_direction"}:
+        _schema = _entry["inputSchema"]["properties"]
+        _schema["noLightning"] = {"type":"boolean","description":"Use 20-step Qwen keyframes without draft adapters."}
+        if _entry["name"]=="generate_directional_character":
+            _schema["profile"]={"type":"string","description":"Use overhead_90_character to preserve straight-down pitch."}
+        _schema.setdefault("quality_tier", {"type":"string","enum":["fast480","high20"]})
+        _schema.setdefault("tier", {"type":"string","enum":["pbr20","fast8"]})
+
+
 SLIM_CORE_TOOLS = (
     "get_studio_status", "run_readiness_diagnostics", "list_profiles", "get_profile",
     "generate_stills", "import_image_asset", "list_jobs", "get_job_status",
@@ -2912,6 +2964,7 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
         else:
             prompts_text = str(raw_prompts).strip()
         payload: dict[str, Any] = {
+            **{k: args[k] for k in ("camera_angle", "camera_orientation", "portrait_mode", "portrait_reference", "portrait_eye_rows") if k in args},
             "promptsText": prompts_text,
             "profile": str(args.get("profile") or "hd2d_monster_sprite.json"),
             "tier": str(args.get("tier") or "pbr20"),
@@ -3105,7 +3158,7 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
             ("pingpong", "pingpong"),
             ("adaptive_gutters", "adaptiveGutters"),
             ("explicit_rects", "explicitRects"),
-            ("source_order", "sourceOrder"),
+            ("source_order", "sourceOrder"), ("cell_sources","cellSources"),
             ("anchor_mode", "anchorMode"),
             ("facing", "facing"),
             ("pixel_crisp", "pixelCrisp"),
@@ -3325,7 +3378,7 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
     if name == "animate_sprite":
         src_jid = str(args["source_job_id"]).strip()
         if args.get("operation") in ("span","reroll"):
-            repair = {k:args[k] for k in ("operation","start_frame","end_frame","seed","prompt","project_id") if k in args}
+            repair = {k:args[k] for k in ("operation","start_frame","end_frame","seed","prompt","project_id","accessory_side","equipment_free","quality_tier","tier","noLightning") if k in args}
             repair.update(source_job_id=src_jid,animation=str(args["source_file"]).removesuffix("_sheet.png"))
             return _http_json("/api/run/animate/repair",method="POST",body=repair)
         payload = {
@@ -3336,8 +3389,15 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
             "seed": int(args.get("seed") if args.get("seed") is not None else 9701),
             "jobName": str(args.get("job_name") or ""),
         }
+        for key, target in (("accessory_side","accessorySide"), ("equipment_free","equipmentFree")):
+            if key in args:
+                payload[target] = args[key]
+        payload.update({k:args[k] for k in ("tier","noLightning") if k in args})
         if args.get("animation_mode"):
             payload["animationMode"] = str(args["animation_mode"])
+        for key in ("pose_beats","facing"):
+            if key in args:
+                payload[key] = args[key]
         if args.get("key_action"):
             payload["keyAction"] = str(args["key_action"])
         if args.get("end_file"):
@@ -3510,6 +3570,11 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
             payload["syncAudio"] = bool(args["sync_audio"])
         return _http_json("/api/run/animate/batch", method="POST", body=payload)
 
+    if name == "export_pack" and args.get("godot_layout") is not None:
+        layout = args["godot_layout"]
+        return _http_json("/api/packs/retarget", method="POST", body={
+            "job_id": args["job_id"], "layout": layout, "dry_run": layout.get("dry_run", True)})
+
     if name == "export_pack":
         t_eng = str(args.get("target_engine") or "").strip().lower()
         inc_godot = bool(args["include_godot"]) if "include_godot" in args else (t_eng != "unity")
@@ -3526,6 +3591,8 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
             "trimAtlas": bool(args.get("trim_atlas", False)),
             "powerOfTwo": bool(args.get("power_of_two", False)),
         }
+        if args.get("wrap_backdrops"):
+            payload["wrapBackdrops"] = True
         if "pixel_crisp" in args and args["pixel_crisp"] is not None:
             payload["pixelCrisp"] = bool(args["pixel_crisp"])
         if t_eng:
@@ -3668,8 +3735,6 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
             "trimAtlas": bool(args.get("trim_atlas", False)),
             "powerOfTwo": bool(args.get("power_of_two", False)),
         }
-        if args.get("wrap_backdrops"):
-            payload["wrapBackdrops"] = True
         if "pixel_crisp" in args and args["pixel_crisp"] is not None:
             payload["pixelCrisp"] = bool(args["pixel_crisp"])
         if t_eng:
@@ -4120,6 +4185,7 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
     if name == "export_audio_pack":
         kid = str(args["kit_id"]).strip()
         payload = {
+            **{k:args[k] for k in ("take_id","asset_id") if k in args},
             "target_engine": str(args.get("target_engine") or "godot4").strip().lower(),
             "approved_only": bool(args.get("approved_only", False)),
             "include_wav": bool(args.get("include_wav", True)),
@@ -4385,10 +4451,13 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
 
     if name == "generate_directional_character":
         payload = {
+            **{k:args[k] for k in ("noLightning","quality_tier") if k in args},
+            **{k: args[k] for k in ("camera_angle","profile","symmetric") if k in args},
             "name": str(args["name"]).strip(),
             "description": str(args.get("description") or ""),
             "directionMode": str(args.get("direction_mode") or "4dir").strip().lower(),
-            "actions": list(args.get("actions") or ["idle", "walk"]),
+            # Empty is a turnaround-only request, distinct from missing.
+            "actions": list(args["actions"]) if args.get("actions") is not None else ["idle","walk"],
             "reuseHeroForDir": bool(args.get("reuse_hero_for_dir", True)),
             "heroFacing": str(args.get("hero_facing") or "e").strip().lower(),
             "animMode": str(args.get("anim_mode") or "fast_procedural").strip().lower(),
@@ -4445,7 +4514,7 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "characters": char_payloads,
             "directionMode": str(args.get("direction_mode") or "4dir").strip().lower(),
-            "actions": list(args.get("actions") or ["idle", "walk"]),
+            "actions": list(args.get("actions", ["idle", "walk"])),
             "reuseHeroForDir": bool(args.get("reuse_hero_for_dir", True)),
             "heroFacing": str(args.get("hero_facing") or "e").strip().lower(),
             "animMode": str(args.get("anim_mode") or "gpu_wan").strip().lower(),
@@ -4504,6 +4573,8 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
             payload["kitId"] = str(args["kit_id"]).strip()
         if args.get("project_id"):
             payload["projectId"] = str(args["project_id"]).strip()
+        if "garment_only" in args:
+            payload["garmentOnly"] = args["garment_only"]
         if args.get("color_map"):
             payload["colorMap"] = dict(args["color_map"])
         return _http_json(f"/api/directional_characters/{quote(src_kid, safe='')}/clone", method="POST", body=payload)
@@ -4994,7 +5065,10 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
         last_q_info: dict[str, Any] = {}
         matched_item: dict[str, Any] | None = None
         while True:
-            st = _http_json(f"/api/job_state?{urlencode({'job_id': job_id})}")
+            query = {"job_id": job_id}
+            if args.get("project_id"):
+                query["project_id"] = args["project_id"]
+            st = _http_json("/api/job_state?" + urlencode(query))
             last_st = st if isinstance(st, dict) else {}
             job_info = last_st.get("job", {}) or {}
             q_info = last_st.get("queue", {}) or {}
@@ -5054,7 +5128,11 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
             "project_id": last_st.get("queried_project_id") or (matched_item or {}).get("project_id"),
             "queue_position": last_st.get("queue_position"),
             "jobs_ahead": last_st.get("jobs_ahead", 0),
-            "active_job_id": last_st.get("active_job_id") or last_q_info.get("active_job_id"),
+            "dispatch": last_st.get("dispatch"),
+            "active_job_id": ((last_st.get("active_job_id") or last_q_info.get("active_job_id"))
+                              if (last_st.get("queried_project_id") or (matched_item or {}).get("project_id"))
+                              == (last_st.get("active_job_project_id") or last_q_info.get("active_job_project_id"))
+                              else None),
             "active_job_project_id": last_st.get("active_job_project_id") or last_q_info.get("active_job_project_id"),
             "job_status": terminal_status,
             "file_paths": file_paths,
@@ -5097,10 +5175,13 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
     if name == "regenerate_direction":
         kid = str(args["kit_id"]).strip()
         payload = {
+            **{k:args[k] for k in ("noLightning","quality_tier") if k in args},
             "direction": str(args["direction"]).strip().lower(),
             "seed": int(args.get("seed") if args.get("seed") is not None else 21701),
             "tier": str(args.get("tier") or "fast8").strip().lower(),
         }
+        if args.get("resume_digest"):
+            payload["resumeDigest"] = args["resume_digest"]
         if args.get("anim_mode"):
             payload["animMode"] = str(args["anim_mode"]).strip().lower()
         return _http_json(

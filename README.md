@@ -1,15 +1,19 @@
-# Spiffy Asset Studio Community 1.3.1 Beta
+# Spiffy Asset Studio Community 1.3.2 Beta
 
 Spiffy Asset Studio (formerly Game Asset Studio) by JaySpiffy. [Website](https://spiffyassetstudio.com) · [YouTube](https://www.youtube.com/@SpiffyAssetStudio) · [Discord](https://discord.gg/eqfqafX6vx) · [itch.io](https://jayspiffy.itch.io/)
 
-> **[Download Community 1.3.1 Beta](https://github.com/JaySpiffy/GameAssetStudio/releases/latest)**
+> **[Download Community 1.3.2 Beta](https://github.com/JaySpiffy/GameAssetStudio/releases/latest)**
 >
-> Under **Assets**, choose [`SpiffyAssetStudio-Community-1.3.1-beta.zip`](https://github.com/JaySpiffy/GameAssetStudio/releases/download/v1.3.1/SpiffyAssetStudio-Community-1.3.1-beta.zip). Skip the two **Source code** archives.
+> Under **Assets**, choose [`SpiffyAssetStudio-Community-1.3.2-beta.zip`](https://github.com/JaySpiffy/GameAssetStudio/releases/download/v1.3.2/SpiffyAssetStudio-Community-1.3.2-beta.zip). Skip the two **Source code** archives.
+>
+> [SHA-256 checksum](https://github.com/JaySpiffy/GameAssetStudio/releases/download/v1.3.2/SpiffyAssetStudio-Community-1.3.2-beta.sha256) for the ZIP
+>
+> `f750528a3ed2c3c9024f8b10a8e17d141e3883b873cbed5fc37698b33ed7664e`
 >
 > **Install on Windows** with Docker Desktop running in Linux container mode.
 > 1. Extract the ZIP into a permanent folder you can write to.
 > 2. Open the extracted folder and double-click **Setup Spiffy Asset Studio.cmd**.
-> 3. Review the recommended settings and select **Install Studio**.
+> 3. Check the **NVIDIA GPU** selector in the Setup Wizard, review the recommended mode and model pack, then select **Install Studio**.
 >
 > [Check hardware requirements](#hardware--compatibility) · [Full setup instructions](#quickstart)
 
@@ -67,6 +71,30 @@ Open-source local 2D & 2.5D game asset production suite: hero sprites, 4/8-dir `
 
 ---
 
+## New in 1.3.2 Beta
+
+**Character Hub** keeps a character’s anchor, outfits, dialogue portraits, directional views and clips together. Check each view before animating and regenerate any that drift. If a clip is flagged `reversed_strike`, pause on the flagged frame, enter a pose correction and use **Single-Frame Reroll**. Check the repaired pose against its neighbours before exporting.
+
+**Keyframe Sprite Mode** has 15 built-in actions. Choose one in Animation Studio or Character Hub, or supply four to six custom `pose_beats`.
+
+| Motion | Actions |
+| --- | --- |
+| Movement | `idle`, `walk`, `run`, `jump`, `land`, `crouch`, `dash` |
+| Combat and magic | `punch`, `kick`, `slash`, `thrust`, `cast`, `block` |
+| Interaction and defeat | `interact`, `death` |
+
+The `death` action defaults to a non-looping clip that holds its last pose.
+
+### Choosing a prop camera
+
+| Camera | Profile | When to use it |
+| --- | --- | --- |
+| **40° Classic RPG** | `topdown_34_prop_sprite` | Start here for flat-front buildings, counters and furniture. Keep the front edge parallel to the bottom of the screen. |
+| **55° Top-Down** | `topdown_prop_sprite` | Show more of a prop’s top, such as a barrel lid or a lamp cap. Buildings can still turn diagonally at this angle. |
+| **90° Overhead** | `overhead_90_prop` | Look straight down on a prop. For a character or vehicle, choose `overhead_90_character`. |
+
+See [Multi-GPU setup](#multi-gpu-setup) to select a card and [the changelog](CHANGELOG.md) for other changes and beta limits.
+
 ## Why Spiffy Asset Studio?
 
 Most AI game-art scripts stop at generating raw square PNGs. **Spiffy Asset Studio** handles the entire production pipeline locally with **zero API quotas or monthly fees**:
@@ -81,7 +109,7 @@ Most AI game-art scripts stop at generating raw square PNGs. **Spiffy Asset Stud
    - Choose a preset in one click. **High Detail 2D** keeps painted detail, **Fast Preview** tests motion quickly and **Retro Pixel (64px)** uses a chunky pixel grid.
 3. **Worlds, 47-Tile Autotiles & Interactive Scene Assembler**
    - Strictly orthographic seamless terrain/water tiles, 47-tile blob / isometric / side-scroller autotile atlases, isolated world props, horizontal-wrap parallax backdrops, collision painting, and playable 2D scene assembly.
-   - Props follow the project camera. Choose `topdown_prop_sprite` for a 55° three-quarter RPG view or `overhead_90_prop` for a 90° straight-down view.
+   - Props follow the project camera unless you [choose a more specific angle](#choosing-a-prop-camera) for the asset.
    - World Kit exports are atomic. If a required tile is missing or changes during export, Studio withholds the entire ZIP.
 4. **UI Kits & Visual HUD Layout Builder**
    - Cohesive 9-slice panels, 5-state buttons, bars, slots, item icons, and a drag-and-drop anchor-responsive HUD layout editor.
@@ -108,6 +136,15 @@ Spiffy Asset Studio **automatically detects your GPU architecture** at runtime (
 > **Note:** Local neural generation requires **Windows (WSL2 Docker Desktop) or Linux** with NVIDIA Container Toolkit (`12 GB+` VRAM for stills/edits; `16 GB+` VRAM recommended for local `Wan 2.2 14B` animations).
 
 ---
+
+### Multi-GPU setup
+
+Studio uses one NVIDIA GPU for ComfyUI, Studio and audio. Auto picks the compatible GPU with the most VRAM, then the highest compute capability, then the lowest NVIDIA index. A 12 GB RTX 3060 at index 0 and a 24 GB RTX 3090 at index 1 will use the 3090. Standard also depends on system RAM.
+
+- **Windows Setup Wizard** — Choose a card in the **NVIDIA GPU** selector or leave it on **Auto**. Selecting a card updates mode and model recommendations. Setup remembers your choice in `.env.studio` and uses it on Start. You can also pass `-Gpu 1` or `-Gpu auto` to `scripts/setup_studio.ps1`. To change an existing installation between Lite and Standard, use a fresh folder.
+- **Docker Compose** — Run `nvidia-smi -L` to see indices and UUIDs. Set `STUDIO_CUDA_DEVICE=auto` in `.env`, or replace `auto` with `0`, `1` or a full `GPU-…` UUID. Run `docker compose up -d` again with your usual Compose files. A UUID stays tied to the same physical card across index changes.
+
+The Studio GPU display identifies the active card. The dual-card selector has been tested with simulated inventories. We’re looking for confirmation on physical dual-GPU systems in [Issue 2](https://github.com/JaySpiffy/GameAssetStudio/issues/2). CUDA calls it device 0 within the process even when Windows or Linux lists it as GPU 1. WSL2 may still show every host card in nvidia-smi.
 
 ## Quickstart
 
@@ -276,7 +313,7 @@ Spiffy Asset Studio's codebase is **MIT licensed** ([`LICENSE`](LICENSE)). Upstr
 
 ---
 
-## Roadmap (v1.3.2+) & Community
+## Roadmap & Community
 
 - Give artists more control over character motion and contact poses, and improve wardrobe consistency across views.
 - Reduce peak memory use on 10–12 GB VRAM cards and leave more headroom for four-direction cutouts on 16 GB RAM systems running Lite.

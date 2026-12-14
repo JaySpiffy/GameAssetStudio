@@ -285,24 +285,11 @@ def test_godot_directional_script_holds_oneshot_until_finished_and_static_idle_f
     dk = directional_character.create_directional_kit(
         dir_root, jobs_root, chars_root, name="Paladin", kit_id="paladin_walk_only", direction_mode="4dir", actions=["walk", "attack"], generate_gpu=False
     )
-    dk_dir = dir_root / dk["id"]
-    for d in ("s", "e", "n", "w"):
-        _make_png(dk_dir / f"assets/directions/dir_{d}.png", (256, 256))
-        dk["directions"].append({"direction": d, "file": f"assets/directions/dir_{d}.png", "mirrored_from": "e" if d == "w" else None})
-    # Deliberately omit idle_* clips and supply only walk_s and attack_s
-    sheet = Image.new("RGBA", (512, 256), (0, 0, 0, 0))
-    for act in ("walk", "attack"):
-        srel = f"assets/animations/{act}_s_sheet.png"
-        jrel = f"assets/animations/{act}_s_animation.json"
-        (dk_dir / srel).parent.mkdir(parents=True, exist_ok=True)
-        sheet.save(dk_dir / srel, "PNG")
-        (dk_dir / jrel).write_text(
-            json.dumps({"name": f"{act}_s", "fps": 12, "loop": act == "walk", "cellWidth": 256, "cellHeight": 256, "frames": [{"index": 0, "x": 0, "y": 0, "w": 256, "h": 256}, {"index": 1, "x": 256, "y": 0, "w": 256, "h": 256}]}),
-            encoding="utf-8",
-        )
-        dk["clips"].append({"clip_name": f"{act}_s", "action": act, "direction": "s", "sheet_file": srel, "anim_json_file": jrel, "frame_count": 2, "fps": 12, "loop": act == "walk", "cell_width": 256, "cell_height": 256})
-    dk["status"] = "ready"
-    directional_character.save_directional_kit_raw(dir_root, dk)
+    # The real procedural kit supplies the full walk/attack matrix, with no idle action.
+    # A duplicate south clip or a transparent sheet must fail before export.
+    assert dk["actions"] == ["walk", "attack"]
+    assert len(dk["directions"]) == 4 and len(dk["clips"]) == 8
+    assert directional_character.check_matrix(dir_root / dk["id"], dk)["complete"]
 
     res = directional_character_exporters.export_directional_character_pack(
         dir_root, packs_root, dk["id"], target_engine="godot4"

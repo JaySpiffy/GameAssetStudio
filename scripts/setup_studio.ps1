@@ -4,8 +4,11 @@ param(
     [ValidateSet('Wizard','Check','Install','Start','Stop','Library')] [string]$Action = 'Wizard',
     [ValidateSet('standard','lite')] [string]$Mode = 'lite',
     [ValidateSet('starter','blackwell','none')] [string]$Pictures = 'none',
+    [string]$Gpu = 'auto',
     [switch]$Animation, [switch]$Shortcuts, [object]$Queue, [object]$Cancel
 )
+$GpuSpecified = $PSBoundParameters.ContainsKey('Gpu')
+$StudioCudaDevice = 'auto'
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $PSScriptRoot
 $SetupFile = $PSCommandPath
@@ -43,6 +46,7 @@ function Invoke-SetupTool([string]$Exe, [string[]]$Arguments, [switch]$Stream) {
     $info.EnvironmentVariables['COMPOSE_PROFILES'] = ''
     $info.EnvironmentVariables['COMPOSE_PROGRESS'] = 'plain'
     $info.EnvironmentVariables['GAS_SETUP_CPUS'] = [string]$EngineCpus
+    $info.EnvironmentVariables['STUDIO_CUDA_DEVICE'] = $StudioCudaDevice
     $proc = New-Object Diagnostics.Process
     $proc.StartInfo = $info
     try {
@@ -105,6 +109,55 @@ function Get-StudioMode([int]$VramMB, [double]$RamGiB) {
     # Drivers and Windows reserve a small part of nominal board and system RAM.
     if ($VramMB -ge 15872 -and $RamGiB -ge 62) { return 'standard' }
     return 'lite'
+}
+
+function ConvertFrom-StudioGpuList([string]$Text) {
+    foreach ($line in ($Text -split '\r?\n')) {
+        if (!$line.Trim()) { continue }
+        $f = $line -split ',\s*'
+        if ($f.Count -ne 6 -or $f[0].Trim() -notmatch '^\d+$' -or $f[3] -notmatch '^\d+$' -or
+            $f[4] -notmatch '^\d+\.' -or $f[5] -notmatch '^\d+\.\d+$') { continue }
+        $cap = [version]$f[5]
+        $compatible = [int]$f[3] -ge 11776 -and [int]$f[4].Split('.')[0] -ge 580 -and $cap -ge [version]'7.5'
+        $key = if ($f[1] -match '^GPU-[a-z0-9-]+$') { $f[1] } else { $f[0].Trim() }
+        [pscustomobject]@{ Index=[int]$f[0]; Device=$key; Name=$f[2]; VramMB=[int]$f[3]
+            Driver=$f[4]; Capability=$cap; Compatible=$compatible
+            Label="GPU $($f[0])  /  $($f[2])  /  $($f[3]) MiB" }
+    }
+}
+
+function Select-StudioGpu($Cards, [string]$Choice) {
+    if ($Choice -eq 'auto') {
+        $card = $Cards | Where-Object Compatible | Sort-Object @{Expression='VramMB';Descending=$true},
+            @{Expression='Capability';Descending=$true}, Index | Select-Object -First 1
+    } else {
+        $card = $Cards | Where-Object { $_.Device -eq $Choice -or [string]$_.Index -eq $Choice } | Select-Object -First 1
+        if (!$card) { throw "GPU '$Choice' was not detected. Choose auto, an index or a GPU UUID." }
+    }
+    if (!$card -or !$card.Compatible) {
+        throw 'Select an NVIDIA GPU with 12 GB or more VRAM, compute capability 7.5 or higher and driver 580 or newer.'
+    }
+    return $card
+}
+
+function Set-StudioGpuChoice($Facts, $Card) {
+    $Facts.VramMB = $Card.VramMB
+    $Facts.Mode = if ($Facts.Saved) { $Facts.Saved.mode } else { Get-StudioMode $Card.VramMB $Facts.SystemGiB }
+    $Facts.Pack = if ($Card.Capability.Major -ge 12) { 'blackwell' } else { 'starter' }
+    $Facts.SelectedGpu = $Card
+}
+
+function Save-StudioState($SelectedMode, $Device) {
+    $record = @{project=$Project;mode=$SelectedMode;STUDIO_CUDA_DEVICE=$Device} | ConvertTo-Json -Compress
+    $tmp = "$StateFile.$([guid]::NewGuid()).tmp"
+    try {
+        [IO.File]::WriteAllBytes($tmp,[Text.Encoding]::UTF8.GetBytes($record))
+        if ([IO.File]::Exists($StateFile)) { [IO.File]::Replace($tmp,$StateFile,"$tmp.bak") }
+        else { [IO.File]::Move($tmp,$StateFile) }
+    } finally {
+        [IO.File]::Delete($tmp)
+        [IO.File]::Delete("$tmp.bak")
+    }
 }
 
 function Get-StudioPacks([string]$PicturePack, [bool]$WithAnimation) {
@@ -176,15 +229,16 @@ function Get-SetupChecks {
         if ([int]$os.BuildNumber -lt 19045 -or ![Environment]::Is64BitOperatingSystem) { $problems.Add('Update Windows to a 64-bit version supported by Docker Desktop.') }
         if ($ram -lt 15) { $problems.Add('Local generation needs at least 16 GB of system RAM. See Remote mode in README.md.') }
     } catch { $problems.Add('Windows could not report the OS version or installed memory.') }
+    $cards = @()
+    $card = $null
     try {
         $smi = (Get-Command nvidia-smi.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
-        $gpu = ((Invoke-SetupTool $smi @('--query-gpu=name,memory.total,driver_version,compute_cap','--format=csv,noheader,nounits')) -split '\r?\n')[0] -split ',\s*'
-        $vram = [int]$gpu[1]
-        $cc = [int]($gpu[3].Split('.')[0])
-        $rows.Add("$($gpu[0])  /  $vram MiB VRAM  /  driver $($gpu[2])")
-        if ([int]($gpu[2].Split('.')[0]) -lt 580) { $problems.Add('Update the NVIDIA driver for CUDA 13, then check again.') }
-        if ($vram -lt 11776) { $problems.Add('The first NVIDIA GPU needs 12 GB of video memory. See Remote mode in README.md.') }
-    } catch { $problems.Add('No usable NVIDIA driver detected. Install the NVIDIA driver or use Remote mode in README.md.') }
+        $cards = @(ConvertFrom-StudioGpuList (Invoke-SetupTool $smi @('--query-gpu=index,uuid,name,memory.total,driver_version,compute_cap','--format=csv,noheader,nounits')))
+        $card = Select-StudioGpu $cards $Gpu
+        $vram = $card.VramMB
+        $cc = $card.Capability.Major
+        $rows.Add("$($card.Label)  /  driver $($card.Driver)")
+    } catch { $problems.Add("GPU check failed. $($_.Exception.Message)") }
     try {
         $disk = Get-DockerStorage
         $rows.Add("$($disk.GB) GB free on $($disk.Drive) (estimated Docker storage drive)")
@@ -228,7 +282,7 @@ function Get-SetupChecks {
         }
     } catch { $problems.Add($_.Exception.Message) }
     $pack = if ($cc -ge 12) { 'blackwell' } else { 'starter' }
-    [pscustomobject]@{ Rows=$rows.ToArray(); Problems=$problems.ToArray(); Mode=$recommended; Saved=$saved
+    [pscustomobject]@{ Gpus=$cards; SelectedGpu=$card; Rows=$rows.ToArray(); Problems=$problems.ToArray(); Mode=$recommended; Saved=$saved
         DockerBytes=$dockerBytes; SystemGiB=$ram; VramMB=$vram
         Pack=$pack; Disk=$disk; Cpus=$cpus; Occupied=$occupied; ExistingModels=$hasVolume }
 }
@@ -269,6 +323,10 @@ function Confirm-StudioConfig([string[]]$Options, [string]$SelectedMode) {
         $service = $config.services.$name
         $published = @($service.ports)
         if ($service.container_name -notlike "$Project-*" -or $service.image -notlike "$Project-*" -or
+            $service.environment.STUDIO_CUDA_DEVICE -ne $StudioCudaDevice -or
+            $service.environment.CUDA_DEVICE_ORDER -ne 'PCI_BUS_ID' -or
+            $service.deploy.resources.reservations.devices[0].count -notin @('all','-1') -or
+            ($service.entrypoint -join ' ') -ne 'python3 -m studio_runtime.gpu_select --exec' -or
             $published.Count -ne 1 -or $published[0].host_ip -ne '127.0.0.1' -or
             [int]$published[0].published -ne ($Port + $offset[$name])) {
             throw "Unexpected settings for $name. Use a fresh extraction of the Community ZIP."
@@ -333,6 +391,7 @@ function Start-StudioSetup {
             if (!$saved) { throw 'Run Setup Spiffy Asset Studio.cmd first.' }
             $selected = $saved.mode
         }
+        if (!$GpuSpecified -and $saved.STUDIO_CUDA_DEVICE) { $Gpu = $saved.STUDIO_CUDA_DEVICE }
         $options = @(Get-ComposeOptions $selected)
         if ($Action -eq 'Stop') {
             Confirm-LocalEngine
@@ -352,6 +411,8 @@ function Start-StudioSetup {
         if ($problems.Count) { throw ($problems -join ' ') }
         $limit = if ($selected -eq 'standard') { 10 } else { 6 }
         $EngineCpus = [Math]::Min([int]$facts.Cpus,[int]$limit)
+        # Resolve the host index once. All containers receive the same stable physical UUID.
+        $StudioCudaDevice = $facts.SelectedGpu.Device
         Confirm-StudioConfig $options $selected
         if ($Action -eq 'Install') {
             $plan = Get-StoragePlan $selected $packs
@@ -368,7 +429,7 @@ function Start-StudioSetup {
             }
             Send-SetupProgress 'Checking NVIDIA GPU access inside Docker...'
             $runner = $options + @('run','--rm','--no-deps','-T','--pull','never','studio-ui','python3','-u')
-            Invoke-SetupTool $DockerExe ($runner + @('-c',"import torch; assert torch.cuda.is_available(), 'Docker cannot access the NVIDIA GPU. Check WSL 2 and your driver.'; print(torch.cuda.get_device_name(0))")) -Stream
+            Invoke-SetupTool $DockerExe ($runner + @('-c',"import torch; assert torch.cuda.is_available(), 'Docker cannot access the NVIDIA GPU. Check WSL 2 and your driver.'; assert torch.cuda.device_count()==1, 'Expected exactly one visible CUDA GPU'; print(torch.cuda.get_device_name(0))")) -Stream
             foreach ($pack in $packs) {
                 Send-SetupProgress "Checking existing models and downloading missing files for $pack..."
                 $download = $runner + @('/workspace/scripts/download_models.py','--models-dir','/workspace/models','--preset',$pack)
@@ -376,15 +437,11 @@ function Start-StudioSetup {
                 Send-SetupProgress "Verifying model sizes and SHA-256 for $pack..."
                 Invoke-SetupTool $DockerExe ($download + @('--verify-only')) -Stream
             }
-            if (!$saved) {
-                $record = @{project=$Project;mode=$selected} | ConvertTo-Json -Compress
-                $file = [IO.File]::Open($StateFile,'CreateNew','Write','None')
-                try { $bytes = [Text.Encoding]::UTF8.GetBytes($record); $file.Write($bytes,0,$bytes.Length) }
-                finally { $file.Dispose() }
-            }
         } elseif (!$facts.ExistingModels) { throw 'Model storage is missing. Run Setup Spiffy Asset Studio.cmd to repair the installation.' }
+        $preference = if ($Gpu -eq 'auto') { 'auto' } else { $StudioCudaDevice }
+        if (!$saved -or $saved.STUDIO_CUDA_DEVICE -ne $preference) { Save-StudioState $selected $preference }
         Send-SetupProgress 'Starting your local Studio...'
-        Invoke-SetupTool $DockerExe ($options + @('up','-d','--no-build','--no-recreate','--pull','never')) -Stream
+        Invoke-SetupTool $DockerExe ($options + @('up','-d','--no-build','--pull','never')) -Stream
         Send-SetupProgress 'Waiting for Studio and the generation engine...'
         $url = Wait-Studio $selected
         $warning = ''
@@ -409,7 +466,7 @@ function Show-SetupWindow {
     $window = New-SetupWindow
     $ui = @{ Page='Check'; Timer=New-Object Windows.Threading.DispatcherTimer }
     foreach ($key in 'PC','TitleText','Subtitle','Progress','Scroll','Issue','Advice','Next','Back','Again',
-        'ModeChoice','PackChoice','Wan','Links','Status','Log','Result','DockerHelp','NvidiaHelp','Readme',
+        'GpuChoice','ModeChoice','PackChoice','Wan','Links','Status','Log','Result','DockerHelp','NvidiaHelp','Readme',
         'CheckPage','ChoosePage','RunPage','DonePage','Disk','Totals') {
         $ui[$key] = $window.FindName($key)
     }
@@ -453,6 +510,21 @@ function Show-SetupWindow {
         Set-Page 'Check' 'Check this PC' 'Step 1 of 3   /   Local generation on Windows' 'Choose setup' 'Close'
         $ui.Again.Visibility = 'Visible'
         $ui.PC.Text = $ui.Facts.Rows -join [Environment]::NewLine
+        $ui.GpuChoice.Items.Clear()
+        if ($ui.Facts.SelectedGpu) {
+            $best = Select-StudioGpu $ui.Facts.Gpus 'auto'
+            [void]$ui.GpuChoice.Items.Add("Auto  /  $($best.Label)")
+            $ui.Devices = @($best) + @($ui.Facts.Gpus | Where-Object Compatible)
+            $index = 0
+            $pick = if (!$GpuSpecified -and $ui.Facts.Saved.STUDIO_CUDA_DEVICE) { $ui.Facts.Saved.STUDIO_CUDA_DEVICE } else { $Gpu }
+            for ($i=1; $i -lt $ui.Devices.Count; $i++) {
+                $card = $ui.Devices[$i]
+                [void]$ui.GpuChoice.Items.Add($card.Label)
+                if ($pick -in @($card.Device,[string]$card.Index)) { $index = $i }
+            }
+            $ui.GpuChoice.SelectedIndex = $index
+            Set-StudioGpuChoice $ui.Facts $ui.Devices[$index]
+        }
         $recommended = $ui.Facts.Mode
         $ui.Advice.Text = "Recommended for this PC  /  $recommended mode and the $($ui.Facts.Pack) image pack"
         if ($ui.Facts.Saved) { $ui.Advice.Text = "This folder uses $recommended mode. You can add models or repair setup." }
@@ -461,7 +533,10 @@ function Show-SetupWindow {
             $ui.Advice.Text = 'Needs attention before setup'
             $ui.Issue.Text = $bad -join [Environment]::NewLine
             $ui.Next.IsEnabled = !$ui.Facts.Saved -and $recommended -eq 'standard' -and !(Get-InstallProblems $ui.Facts 'lite' @())
-            if ($ui.Next.IsEnabled) {
+            if ($ui.Facts.Saved -and $recommended -eq 'standard' -and $ui.Facts.VramMB -lt 15872 -and $best.VramMB -ge 15872) {
+                $ui.Next.IsEnabled = $true
+                $ui.Advice.Text = 'Choose a GPU with at least 16 GB for this Standard installation.'
+            } elseif ($ui.Next.IsEnabled) {
                 $ui.Advice.Text = 'Only Lite is available while the audio port is busy.'
                 $recommended = 'lite'
             }
@@ -487,7 +562,10 @@ function Show-SetupWindow {
         $ui.Cancel = New-Object Threading.CancellationTokenSource
         $ui.Task = [PowerShell]::Create()
         [void]$ui.Task.AddCommand($SetupFile).AddParameter('Action',$Kind).AddParameter('Queue',$ui.Messages).AddParameter('Cancel',$ui.Cancel)
+        if ($Kind -eq 'Check' -and $GpuSpecified) { [void]$ui.Task.AddParameter('Gpu',$Gpu) }
         if ($Kind -eq 'Install') {
+            $choice = if ($ui.GpuChoice.SelectedIndex -eq 0) { 'auto' } else { $ui.Facts.SelectedGpu.Device }
+            [void]$ui.Task.AddParameter('Gpu',$choice)
             [void]$ui.Task.AddParameter('Mode',$ui.Selected).AddParameter('Pictures',$ui.Pictures).AddParameter('Animation',$ui.Wan.IsChecked).AddParameter('Shortcuts',$ui.Links.IsChecked)
         }
         $ui.Handle = $ui.Task.BeginInvoke()
@@ -562,6 +640,13 @@ function Show-SetupWindow {
             $_.Cancel = $true
             $ui.Issue.Text = 'Wait for the current check or use Stop after step to leave the downloaded files intact.'
         }
+    })
+    $ui.GpuChoice.Add_SelectionChanged({
+        if ($ui.Page -ne 'Choose' -or $ui.GpuChoice.SelectedIndex -lt 0) { return }
+        Set-StudioGpuChoice $ui.Facts $ui.Devices[$ui.GpuChoice.SelectedIndex]
+        $ui.ModeChoice.SelectedIndex = [int]($ui.Facts.Mode -eq 'lite')
+        $ui.PackChoice.SelectedIndex = [int]($ui.Facts.Pack -eq 'blackwell')
+        Update-Selection
     })
     $ui.ModeChoice.Add_SelectionChanged({ Update-Selection })
     $ui.PackChoice.Add_SelectionChanged({ Update-Selection })

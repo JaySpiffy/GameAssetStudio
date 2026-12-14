@@ -63,6 +63,8 @@
           </WrapPanel>
         </StackPanel>
         <StackPanel Name="ChoosePage" Visibility="Collapsed">
+          <TextBlock Text="NVIDIA GPU" FontWeight="SemiBold"/>
+          <ComboBox Name="GpuChoice" AutomationProperties.Name="NVIDIA GPU"/>
           <TextBlock Text="Docker mode" FontWeight="SemiBold"/>
           <ComboBox Name="ModeChoice" AutomationProperties.Name="Docker mode">
             <ComboBoxItem Content="Standard   /   Images, animation and the audio service"/>

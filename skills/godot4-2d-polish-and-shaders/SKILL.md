@@ -1,28 +1,40 @@
 ---
 name: godot4-2d-polish-and-shaders
 description: >-
-  Godot 4.3+ / 4.6 2D visual polish, pixel-perfect scaling, TileMapLayer autotiling, Y-sorting,
-  CanvasItem .gdshader effects (hit-flash, foliage wind sway, water shimmer, contact shadows,
-  atmosphere), and game-feel juice (hitstop, trauma shake, squash-stretch, GPUParticles2D).
-  Use when implementing any 2D game scene, tilemap, shader, camera, or combat feel in Godot 4.
+  Godot 4.3+ / 4.6 2D visual polish, HD-painted and pixel-perfect display setup, TileMapLayer
+  autotiling, Y-sorting, AnimationTree/SpriteFrames state discipline, CanvasItem .gdshader effects
+  (2D normal/emissive lighting, hit-flash, foliage wind sway, contact shadows), and combat game feel.
+  Use when implementing or retargeting any 2D game scene, tilemap, animation, shader, or HUD in Godot 4.
 ---
 
-# Godot 4 2D Visual Polish, Shaders & Game Feel
+# Godot 4 2D Visual Polish, Animation Discipline & Shaders
 
 For Studio-backed work, first check the connected release and capabilities using
 [the shared Studio workflow](../game-asset-studio/SKILL.md). In slim MCP, discover
-a tool before assuming it is unavailable. These 2D craft rules apply across
-editions; tool availability follows the connected installation.
-
-
-Modern Godot 4 2D recipes to make exported Spiffy Asset Studio sprites and tiles look alive, grounded, and cohesive — full copy-ready `.gdshader` and `GameFeel.gd` code lives in [shaders_and_juice.md](./references/shaders_and_juice.md).
+a tool before assuming it is unavailable. Full copy-ready `.gdshader` and `GameFeel.gd` recipes live in [shaders_and_juice.md](./references/shaders_and_juice.md).
 
 ---
 
 ## 1. Choose the Right `project.godot` Display Setup
 
-### Option 1A — Pixel-Perfect Setup (16-bit RPG / Retro Arcade)
-Lock to ONE integer-divisible base resolution (`320×180`, `480×270`, or `640×360` with `Silkscreen` font and Nearest filtering):
+### Option 1A — HD Painted 2D / 2.5D Setup (Recommended Default)
+Use full HD canvas scaling and Linear filtering (`ProjectSettings default_texture_filter = 1`) so `768 px` painted masters and `512 px` sprite cells render cleanly without stair-stepping:
+
+```ini
+[display]
+window/size/viewport_width = 1280
+window/size/viewport_height = 720
+window/stretch/mode = "canvas_items"
+window/stretch/aspect = "keep"
+
+[rendering]
+renderer/rendering_method = "gl_compatibility"
+textures/canvas_textures/default_texture_filter = 1 ; ProjectSettings: Linear for smooth HD paintings
+```
+*(Note: `ProjectSettings` filter indices `0 = Nearest, 1 = Linear` differ from `CanvasItem.TextureFilter` node enums `1 = Nearest, 2 = Linear`!)*
+
+### Option 1B — Pixel-Perfect Setup (Intentional Retro Pixel Art Only)
+Lock to ONE integer-divisible base viewport (`320×180`, `480×270`, or `640×360` with `Silkscreen` font and Nearest filtering):
 
 ```ini
 [display]
@@ -40,73 +52,62 @@ textures/canvas_textures/default_texture_filter = 0 ; ProjectSettings: Nearest N
 2d/snap/snap_2d_vertices_to_pixel = true
 ```
 
-### Option 1B — HD Painted 2D / 2.5D Setup (SF4 Ink-and-Paint / Hand-Painted Action)
-Use full HD canvas scaling and Linear filtering (`ProjectSettings default_texture_filter = 1`):
-
-```ini
-[display]
-window/size/viewport_width = 1280
-window/size/viewport_height = 720
-window/stretch/mode = "canvas_items"
-window/stretch/aspect = "keep"
-
-[rendering]
-renderer/rendering_method = "gl_compatibility"
-textures/canvas_textures/default_texture_filter = 1 ; ProjectSettings: Linear for smooth HD paintings
-```
-*(Note: `ProjectSettings` filter indices `0=Nearest, 1=Linear` differ from `CanvasItem.TextureFilter` node enums!)*
-
-- Set `Camera2D.process_callback = Camera2D.CAMERA2D_PROCESS_PHYSICS` and bound camera overscan + zoom-out cleanly when characters jump high so heads never touch top HUD bars.
+- Set `Camera2D.process_callback = Camera2D.CAMERA2D_PROCESS_PHYSICS` and clamp camera limits/zoom so jumping characters never clip into top HUD bars.
 
 ---
 
-## 2. Multi-Layer `TileMapLayer` & Y-Sort Scene Tree (Godot 4.3+)
+## 2. Multi-Layer `TileMapLayer` & Y-Sort Scene Tree (Godot 4.3+ / 4.6)
 
-Do **not** use deprecated Godot 3/4.0 `TileMap`; use stacked `TileMapLayer` nodes cleanly separated by depth:
+Never use deprecated Godot 3/4.0 `TileMap` APIs (`set_cellv`, single monolithic `TileMap`). Stack dedicated `TileMapLayer` nodes separated by depth:
 
 ```text
-OverworldScene (Node2D)
-├── GroundLayer (TileMapLayer)          # Seamless base grass / water / soil (z_index = -3)
-├── PathAutotileLayer (TileMapLayer)    # 47-tile blob dirt/stone road from world_tileset.tres (z_index = -2)
-├── DecorScatterLayer (TileMapLayer)    # Wildflowers, pebbles, small clover, grass tufts (z_index = -1)
+GameScene (Node2D)
+├── GroundLayer (TileMapLayer)          # Seamless base grass / stone / water (z_index = -3)
+├── PathAutotileLayer (TileMapLayer)    # 47-tile terrain from world_tileset.tres (z_index = -2)
+├── DecorScatterLayer (TileMapLayer)    # Wildflowers, pebbles, decals, canopy shadows (z_index = -1)
 ├── YSortEntities (Node2D, y_sort_enabled = true)
-│   ├── Player (CharacterBody2D, bottom-center shadow + sprite)
-│   ├── NPCs...
-│   ├── TallGrassClusters...            # Overlapping organic clusters (not spaced 5x2 grids!)
-│   ├── Trees / Boulders / Signs        # Bottom-center anchor + contact shadow
-├── AtmosphereCanvas (CanvasModulate / sunbeam overlay shader)
-└── HUDLayer (CanvasLayer)              # Crisp pixel_crisp UI + Silkscreen pixel font + TextureFilter=NEAREST
+│   ├── Player (CharacterBody2D, bottom-center pivot + ContactShadow + sprite)
+│   ├── NPCs / Enemies...
+│   ├── Props / Furniture / Lanterns    # Bottom-center anchor + PointLight2D (masked cleanly)
+├── AtmosphereCanvas (CanvasModulate)
+└── HUDLayer (CanvasLayer)              # NinePatchRect / StyleBoxTexture with verified margins
 ```
 
 ---
 
-## 3. Essential `.gdshader` & Juice Checklist
+## 3. Animation Ownership, Non-Looping One-Shots & Headless Verification
 
-Every finished 2D game should apply at least:
+Two classic Godot 4 bugs freeze gameplay or cause flicker when wiring exported sheets or retargeted atlases:
 
-1. **Contact Shadows (`contact_shadow.gdshader` or scaled dark-slate `Sprite2D`):** Attached under every character, monster, tree trunk, and rock (`z_index = -1` relative to entity) so nothing floats.
-2. **Hit Flash & KO Dissolve (`hit_flash.gdshader`):** Brief `0.08s` pure-white flash (`flash_amount` uniform) on every attack hit + crisp wipe/dissolve or knockback settle on KO — never just static sprite flicker.
-3. **Wind Sway on Foliage (`foliage_sway.gdshader`):** Applied cleanly to tall grass, trees, and flowers (`UV.y`-pinned so roots stay planted while tips sway gently in breeze) — makes an overworld feel 10× more alive even in stills/video.
-4. **Ambient Particles (`GPUParticles2D` / `CPUParticles2D`):** Subtle drifting leaf/pollen motes in sunlit meadows, water sparkles near streams, footstep dust puffs when sprinting/landing, elemental hit sparks synced to VFX flipbooks.
-5. **Combat Hitstop + Trauma Camera Shake + Squash-and-Stretch (`GameFeel.gd`):**
-   - Brief `0.05–0.09s` hitstop (on crisp impact frame, NOT motion-blurred transition frames!).
-   - Decaying trauma-squared `Camera2D.offset` shake on heavy/super hits.
-   - `1.18×0.84` squash / `0.86×1.16` stretch `Tween` on lunges, landings, and Capture Orb bounces.
-   - Crisp pixel bitmap damage/status popups rising with gravity arc.
+1. **Pick ONE owner per animated property:**
+   - Either `AnimatedSprite2D` (`SpriteFrames` exported by Studio), **or** `AnimationPlayer` driven by an active `AnimationTree` (`AnimationNodeStateMachinePlayback.travel(&"walk")`). Never drive the same `frame` property simultaneously from `_process()` code and an active `AnimationTree`. Reserve `create_tween()` for transient code-driven pops (hit-flash, squash-and-stretch, UI slide-ins).
+2. **Force `loop = false` on all one-shot actions (`attack`, `hurt`, `jump`, `death`/`ko`):**
+   - If an `attack` or `hurt` clip loops (`SpriteFrames.get_animation_loop("attack") == true` or `Animation.LOOP_LINEAR`), `await anim.animation_finished` **never fires** and state machines lock the player forever. Only cyclic states (`idle`, `walk`, `run`, `hover`, `swim`, ambient torches) should loop, and every keyframe index on `AnimationPlayer` tracks must stay `< total_frames` so loop boundaries never pop blank/stale frames.
+3. **Run a headless animation & resource audit before visual capture:**
+   - Always run `--headless --import` first, then run a headless verification script asserting:
+     - Every clip name referenced in gameplay scripts exists and has `frame_count > 0`;
+     - One-shot combat/hurt/death clips have `loop == false` and cyclic clips have `loop == true`;
+     - `CanvasTexture` normal/emissive bindings (`diffuse_texture`, `normal_texture`) load non-null dimensions matching the diffuse sheet;
+     - `0 px` grounded sole gap between character `Sprite2D`/`AnimatedSprite2D` bottom alpha row and `CollisionShape2D` floor contact.
 
 ---
 
-## 4. Reusable Node-Based Combat Kit (`GodotCombatKit/addons/combat_kit`)
+## 4. Essential `.gdshader`, 2D PBR Lighting & Game-Feel Checklist
 
-When building a 2D fighting or action-combat game in Godot 4, copy/enable `GodotCombatKit/addons/combat_kit` (`res://addons/combat_kit`) on Turn 1 instead of rewriting state machines and hitbox math from scratch:
-- `MoveData.gd` (`Resource`): `startup_frames`, `active_frames`, `recovery_frames`, `damage`, `hitstop_s`, `hitbox_rect`, `hit_beats`, `cancel_into`.
-- `InputBufferComponent.gd`: 8-frame button buffer, QCF/QCB motion detection, 10-frame SF3 forward-tap Parry window.
-- `HitboxComponent.gd` & `HurtboxComponent.gd`: frame-driven hitbox rects with single-hit-per-beat guards.
-- `FighterStateMachine.gd`, `CombatFeelComponent.gd`, `ContactShadow.gd`, `AIControllerComponent.gd`, `ProjectileComponent.gd`, plus `gl_compatibility`-safe `.gdshader` files.
+1. **Contact Shadows (`contact_shadow.gdshader` or soft dark ellipse `Sprite2D`):** Placed under every grounded unit, monster, tree, and prop (`z_index = -1`) so nothing floats.
+2. **2D Normal & Brush-Cleaned Emissive Lighting (`CanvasTexture` + `PointLight2D`):**
+   - Bind Studio's exported diffuse + OpenGL `+Y` `*_normal.png` via `CanvasTexture`, add a warm `PointLight2D` (`shadow_enabled = true` where appropriate), and overlay or shader-add the brush-cleaned `*_emissive.png` so lanterns/crystals glow cleanly without lighting surrounding wood or ground.
+   - Mask arena/prop `PointLight2D` nodes (`range_item_cull_mask`) so local lights don't wash out distant painted backdrops or HUD layers.
+3. **Hit Flash, Foliage Wind Sway & Ambient Particles:**
+   - `0.08s` white `hit_flash.gdshader` pulse on damage; `UV.y`-pinned `foliage_sway.gdshader` on grass/trees; subtle `GPUParticles2D` dust puffs, embers, or drifting motes.
+4. **Combat Hitstop, Trauma Camera Shake & Squash-Stretch (`GameFeel.gd`):**
+   - `0.05–0.09s` hitstop on crisp strike contact frames (wired via Studio's `export_animation_timeline_pack` `animation_events.json` + `animation_audio_sync.gd`), decaying trauma-squared `Camera2D.offset` shake, and subtle `1.16×0.86` landing/lunge squash-stretch tweens.
 
-> **Important `gl_compatibility` Spritesheet & Shader Rules:**
-> - Do NOT put a trimmed `AtlasTexture` directly inside `CanvasTexture.diffuse_texture` alongside a custom `canvas_item` `.gdshader` — OpenGL 3 binds the entire packed sheet to `UV 0..1` and bleeds neighbor cells. Unpack each frame with `unpack_atlas_frame` into a standalone `ImageTexture` first (converting RGB/L8 sources to RGBA8 cleanly).
-> - In custom `CanvasItem` `.gdshader` `light()` functions on Godot 4.6, `SPECULAR_SHININESS_TEXTURE` is not exposed inside `light()` — read `SPECULAR_SHININESS` directly instead, and mask arena/attack `PointLight2D`s onto fighter layers (`light_mask` / `range_item_cull_mask`) so lights don't wash out painted stage backdrops.
-> - **Verification order:** Run `Godot --headless --import` before `--script ... --quit-after 60` so `class_name` scripts are cached; inspect logs for `SCRIPT ERROR` / shader errors (not just assertion counts); capture live `--rendering-driver opengl3` screenshots only while Studio GPU inference is idle; always rebuild the `.exe` after the final asset/UI change.
+> **Critical `gl_compatibility` Shader Gotchas (Godot 4.6):**
+> - Do **not** assign a trimmed `AtlasTexture` directly to `CanvasTexture.diffuse_texture` alongside a custom `canvas_item` `.gdshader` (`UV 0..1` samples the full packed atlas and bleeds neighbouring frames) — either use untrimmed uniform grid sheets or unpack frames with `unpack_atlas_frame` into standalone `ImageTexture` resources.
+> - Inside `light()` in Godot 4.6 `canvas_item` shaders, read `SPECULAR_SHININESS` directly (not `SPECULAR_SHININESS_TEXTURE`).
+> - Capture `--rendering-driver opengl3` gameplay screenshots while GPU inference is idle, and check console logs for zero `SCRIPT ERROR`, shader compile errors, or missing `ext_resource` UIDs.
 
-Full copy-ready code for every shader, `unpack_atlas_frame`, and `GameFeel` helper is in [shaders_and_juice.md](./references/shaders_and_juice.md).
+## Existing combat scenes
+
+For projects using GodotCombatKit, keep the host's combat state machine and collision nodes. Bind sprite changes and timeline cues to the existing action names. Step through each contact frame in the editor to check that sprite offsets and gameplay events still line up.

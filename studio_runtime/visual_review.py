@@ -31,8 +31,8 @@ def still(image, prompt, reference=None, full_bleed=False):
     prompt = prompt.lower()
     subject = _crop(image)
     if not full_bleed:
-        if (re.search(r"horizontal (?:long |front )?(?:edges?|planks?)|screen[- ]parallel|square to front", prompt)
-                and re.search(r"counter|desk|table|cabinet|shelf|crate|bookcase|chest|bench", prompt)):
+        if (re.search(r"horizontal (?:long |front )?(?:edges?|planks?|facade|bottom wall)|screen[- ]parallel|square to front|0-degree yaw|side[ -]?(?:view|elevation|scroll)", prompt)
+                and re.search(r"counter|desk|table|cabinet|shelf|crate|bookcase|chest|bench|floor|girder|platform|building|facade", prompt)):
             checks.append("screen alignment")
             if horizontal_skew(subject):
                 issues.append(("prop_skew", "Long outline edges slope despite a screen-parallel brief. Check the placement grid."))
@@ -142,6 +142,142 @@ def extra_subjects(frames):
     return sorted(set(flagged))
 
 
+def lost_head_identity(anchor, view):
+    """Compare headwear mass and colour independently of facing, scale and background."""
+    from studio_runtime.pixel_editor import srgb_to_oklab
+    def profile(im):
+        a = np.asarray(im.convert("RGBA"))
+        y = np.where(a[:,:,3] >= 128)[0]
+        if not len(y):
+            return None
+        band = a[y.min():y.min()+max(1,round(.28*(np.ptp(y)+1)))]
+        lab = srgb_to_oklab(band[band[:,:,3]>=128,:3])
+        return lab.mean(axis=0), np.mean(lab[:,0]>.79), np.quantile(lab[:,0],.85)
+    first, other = profile(anchor), profile(view)
+    if first is None or other is None:
+        return True
+    a, bright, q = first
+    b, retained, r = other
+    return bool(np.linalg.norm(a-b)>.155 or
+                (bright>.16 and retained<bright*.45 and (q-r>.075 or np.linalg.norm(a[1:]-b[1:])>.023)))
+
+
+def reversed_strike(frame, facing):
+    """Flag a strong wrong-side reach relative to the helmet, not the canvas centre."""
+    if facing not in ("e","east","w","west"):
+        return False
+    alpha = np.asarray(_crop(frame))[:,:,3]>=128
+    if facing in ("w","west"):
+        alpha = alpha[:,::-1]
+    height = len(alpha)
+    crown = np.where(alpha[:round(.22*height)])[1]
+    reach = np.where(alpha[round(.22*height):round(.58*height)])[1]
+    if not crown.size or not reach.size:
+        return False
+    middle = np.median(crown)
+    return bool(middle-reach.min()>.30*height and 2*middle-reach.min()-reach.max()>.12*height)
+
+
+def strike_extension(anchor, frame):
+    """Inspect both ends of an extended forearm. Ignore the coat, legs and matching gear."""
+    from scipy.ndimage import label
+    def unusual(im):
+        mask = np.asarray(_crop(im.convert("RGBA")))[:,:,3]>=128
+        h,w = mask.shape
+        if h < 20:
+            return False
+        labels,n = label(mask,np.ones((3,3)))
+        areas = np.bincount(labels.ravel())[1:]
+        if not n:
+            return False
+        main = areas.argmax()+1
+        ys,xs = np.where(labels==main)
+        if not len(xs):
+            return False
+        for i in np.where(areas>h*h*.002)[0]+1:
+            y,x = np.where(labels==i)
+            if .12*h<y.mean()<.65*h and (x.mean()<xs.min() or x.mean()>xs.max()):
+                return True
+        # A round terminal mass appreciably wider than the connecting wrist.
+        band = (labels==main)[int(.12*h):int(.68*h)]
+        for side in (band,band[:,::-1]):
+            widths = side.sum(axis=0)
+            nz = np.flatnonzero(widths)
+            if not len(nz):
+                continue
+            widths = widths[nz[0]:]
+            tip = widths[:max(2,round(.12*h))]
+            wrist = widths[round(.12*h):round(.21*h)]
+            if len(wrist) and .155*h<tip.max()<.39*h and 0<np.median(wrist)<.68*tip.max():
+                return True
+        return False
+    return unusual(frame) and not unusual(anchor)
+
+
+def turnaround(images, *, overhead=False, hero="n"):
+    """Conservative review signals, not identity certification. Bind review to exact poses."""
+    import hashlib
+    digest = hashlib.sha256()
+    flags = {}
+    def metrics(im):
+        im = _crop(im)
+        a = np.asarray(im.resize((64, 64)), dtype=float)
+        head = a[:32]
+        fg = head[:,:,3] > 128
+        warm = fg & (head[:,:,0] > 110) & (head[:,:,0] > 1.35 * head[:,:,2])
+        profile = warm.reshape(4, -1).mean(axis=1)
+        return im.width/im.height, fg[:16].mean(), profile, head
+    for d, im in sorted(images.items()):
+        digest.update(f"{d}:{im.size}".encode())
+        digest.update(im.convert("RGBA").tobytes())
+    if overhead and images:
+        from studio_runtime.directional_character import COMPASS, overhead_view
+        def surface(im):
+            crop = _crop(im.convert("RGBA"))
+            arr = np.asarray(crop.resize((60,60)),dtype=float)
+            return np.dstack((arr[:,:,:3]*arr[:,:,3:]/255,arr[:,:,3])),crop.width/crop.height
+        ref = images.get(hero)
+        if ref is None:
+            return dict(hold=True,flags={hero:["missing_compass_anchor"]},digest=digest.hexdigest())
+        targets = {d:surface(overhead_view(ref,hero,d)) for d in COMPASS[::2] if d in images}
+        for d,im in images.items():
+            actual,ratio = surface(im)
+            reference,expected = surface(overhead_view(ref,hero,d))
+            error = np.abs(actual-reference).mean()
+            closest = min([np.abs(actual-other).mean() for key,(other,_) in targets.items() if key!=d] or [255])
+            problems = []
+            if not .71 < ratio/expected < 1.41 or ratio < .52:
+                problems.append("pitch_drift")
+            if d!=hero and (closest < error+1 or error>52):
+                problems.append("compass_drift")
+            if problems:
+                flags[d]=problems
+    elif "s" in images and "n" in images:
+        front = images["s"]
+        aspect, crown, cues, head = metrics(front)
+        for d, view in images.items():
+            if d == "s":
+                continue
+            ratio, cap, face, top = metrics(view)
+            issues = []
+            if d == "n" and (np.abs(top-head).mean() < 6 or
+                             (cues.max() > .12 and np.abs(cues-face).max() < .055)):
+                issues.append("rear_facing_risk")
+            if not .74 <= ratio/aspect <= 1.45:
+                issues.append("proportion_drift")
+            if crown > .45 and cap < crown*.7:
+                issues.append("headwear_loss")
+            if costume_change(front, view):
+                issues.append("wardrobe_drift")
+            if issues:
+                flags[d] = issues
+    if not overhead and hero in ("e","w"):
+        opposite = "w" if hero=="e" else "e"
+        if hero in images and opposite in images and lost_head_identity(images[hero],images[opposite]):
+            flags.setdefault(opposite,[]).append("head_identity_drift")
+    return dict(hold=bool(flags), flags=flags, digest=digest.hexdigest())
+
+
 def costume_change(hero, view):
     """A large colour exchange across the torso needs review, including on a plausible back view."""
     def torso(im):
@@ -204,13 +340,93 @@ def horizontal_skew(image):
     return False
 
 
-def motion(frames, name, reference=None, body_type=""):
+def cell_findings(frames, quadruped):
+    """Screen for incursions at cuts and sustained surplus paw-width runs."""
+    for i, im in enumerate(frames):
+        fg = np.asarray(im.convert("RGBA").getchannel("A")) >= 128
+        h, w = fg.shape
+        crossing = not fg.all() and any(edge.mean() > .045 for edge in (fg[:,0], fg[:,-1], fg[0], fg[-1]))
+        orphan = False
+        if quadruped and not crossing:
+            # A clipped neighbouring paw may be moved inwards by cutout padding.
+            labels, count = ndimage.label(fg, structure=np.ones((3,3)))
+            if count > 1:
+                areas = np.bincount(labels.ravel())[1:]
+                main = int(areas.argmax())
+                for j, (ys, xs) in enumerate(ndimage.find_objects(labels)):
+                    if j == main or areas[j] < .012*areas[main]:
+                        continue
+                    if ys.start > .6*h and (xs.stop < .18*w or xs.start > .82*w):
+                        orphan = True
+                        break
+        if crossing or orphan:
+            yield i, "neighbor_bleed", "Paint crosses the cell boundary or a detached paw sits in the margin."
+        if not quadruped or not fg.any():
+            continue
+        box = Image.fromarray(fg).getbbox()
+        x, y, r, b = box
+        legs = fg[y:b, x:r]
+        rows = 0
+        for row in legs[int(.78*len(legs)):int(.94*len(legs))]:
+            runs = np.flatnonzero(np.diff(np.r_[False, row, False])).reshape(-1,2)
+            if np.count_nonzero(runs[:,1]-runs[:,0] > .04*(r-x)) > 4:
+                rows += 1
+        if rows >= max(2, .025*len(legs)):
+            yield i, "extra_limb", "More than four leg-width supports. Check for a copied paw or neighbor pose."
+
+
+def mask_findings(frames):
+    """Compare occupancy in registered subject space, measure defects in native pixels."""
+    if len(frames) < 3:
+        return
+    def mask(im):
+        return np.asarray(im.convert("RGBA").getchannel("A")) >= 128
+
+    def register(arr, box):
+        crop = Image.fromarray(arr).crop(box)
+        return np.asarray(crop.resize((96, 96), Image.Resampling.NEAREST), bool)
+
+    records = []
+    for im in frames:
+        fg = mask(im)
+        box = Image.fromarray(fg).getbbox() or (0, 0, *im.size)
+        holes = ndimage.binary_fill_holes(fg, structure=ndimage.generate_binary_structure(2, 1)) & ~fg
+        records.append((int(fg.sum()), int(holes.sum()), register(fg, box), register(holes, box)))
+    typical = np.median([r[0] for r in records])
+    baseline = np.median([r[1] for r in records])
+    core = ndimage.binary_erosion(np.mean([r[2] for r in records], axis=0) >= .6, iterations=2)
+    for i, (area, count, fg, holes) in enumerate(records):
+        if count - baseline > max(12, .03 * typical) and (holes & core).sum() > .45 * holes.sum():
+            yield i, "interior_mask_hole", f"{count} enclosed transparent pixels in normally painted area."
+        elif area < .895 * typical and (core & ~fg).sum() > .08 * core.sum():
+            yield i, "coverage_loss", f"Lost {1-area/max(1,typical):.1%} of typical coverage after registration."
+
+
+def motion(frames, name, reference=None, body_type="", facing="", headroom=None):
     subjects = [(i, "extra_figure_suspected", "Extra silhouette or new foreground colour mass. Check for a bystander before tracking faces.")
                 for i in extra_subjects(frames)]
-    checks = ["foreground subject count"]
+    subjects.extend(cell_findings(frames, body_type == "quadruped"))
+    subjects.extend(mask_findings(frames))
+    checks = ["foreground subject count", "registered mask coverage"]
+    if headroom is not None:
+        checks.append("raw top edge and packed headroom")
+        for i,im in enumerate(frames):
+            count = headroom[i] if i<len(headroom) else None
+            if count:
+                subjects.append((i,"helmet_clipped",f"{count} foreground pixels touch the raw top edge before cutout padding."))
+            elif np.any(np.asarray(im.convert("RGBA"))[:int(np.ceil(.04*im.height)),:,3]>=128):
+                subjects.append((i,"headroom","Less than 4% clear space above the packed subject."))
     from studio_runtime import mechanical
     if reference is not None and (isinstance(reference, Image.Image) or Path(reference).is_file()):
         ref = reference if isinstance(reference, Image.Image) else Image.open(reference).convert("RGBA")
+        if re.search(r"attack|strike|punch|tap",name,re.I) and body_type not in ("quadruped","multi_legged"):
+            if facing in ("e","w","east","west"):
+                checks.append("lateral strike direction")
+                subjects.extend((i,"reversed_strike","The extended arm points opposite the requested facing.")
+                                for i,f in enumerate(frames) if reversed_strike(f,facing))
+            checks.append("strike silhouette extension")
+            subjects.extend((i,"strike_extension","Check for an extra object beyond the fist.")
+                            for i,f in enumerate(frames) if strike_extension(ref,f))
         if mechanical.machine_hint(name,body_type) or mechanical.pads(ref):
             subjects.extend(mechanical.findings(ref, frames, name.split()[-1] if name.strip() else ""))
             checks.append("mechanical contours and supports")

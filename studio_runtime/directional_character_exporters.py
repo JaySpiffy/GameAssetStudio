@@ -50,6 +50,10 @@ def export_directional_character_pack(
     kdir = directional_character.safe_dir_kit_dir(dir_root, kit_id)
     # Refresh shared technical evidence without changing authored kit assets or approvals.
     directional_character.run_directional_character_qa(kdir, kit)
+    # An approved procedural preview can have motion advisories. File failures
+    # and a held view review can never be overridden by the approval bit.
+    if not kit["matrix"]["complete"] or (approved_only and (kit.get("turnaround_review") or {}).get("hold")):
+        raise ValueError("Incomplete matrix or unresolved directional QA")
     export_warnings = list(kit.get("qa_summary", {}).get("flags", []))
     export_warnings.append("ground_contact_stride_and_transitions_require_review")
     static_idle_fallbacks: list[str] = []
@@ -374,6 +378,7 @@ shape = SubResource("CircleShape2D_body")
     from studio_runtime import model_ledger
     manifest_out = {
         "model_ledger": model_ledger.directional(kit, dir_root.parent / "studio_jobs", kdir),
+        "matrix": kit["matrix"],
         "clip_review": kit["qa_summary"].get("clip_metrics", {}),
         "schema_version": 1,
         "pack_id": pack_id,

@@ -61,12 +61,23 @@ def snapshot(src, out, request, project):
                 seed=int(request["seed"]) if request.get("seed") is not None else uuid.uuid4().int % 2**32,
                 action=original.get("action") or meta.get("action","idle"),
                 bodyType=original.get("bodyType") or meta.get("bodyType","auto"),
+                accessorySide=request.get("accessory_side", original.get("accessorySide","auto")),
+                equipmentFree=request.get("equipment_free", original.get("equipmentFree",False)),
                 keyBrief=prompt or original.get("keyBrief",""), facing=original.get("facing","e"),
+                overhead=bool(original.get("overhead")),
                 pixelArt=int(original.get("pixelArt") or 0), cellSize=meta["cellWidth"],
                 fps=meta["fps"], loop=meta.get("loop",False), out=str(out),
                 repair=dict(operation=request["operation"],parent=src.name,start=start,end=end),
                 prompt=prompt or original.get("prompt") or "One subject, smooth transition, fixed camera and flat background.")
+    if original.get("poseBeats"):
+        item["poseBeats"] = original["poseBeats"]
+    sprite_keys.costume_hint(item)
     if single:
+        inherited = {**manifest.get("animDefaults",{}), **original}
+        settings = sprite_keys.quality(inherited)
+        if any(k in request for k in ("qualityTier","quality_tier","tier","noLightning","no_lightning")):
+            settings = sprite_keys.quality(request)
+        item.update(settings)
         anchor = Path(original["start"]).resolve()
         if not anchor.is_relative_to(src.parent) or not anchor.is_file() or anchor.suffix.lower() != ".png":
             raise ValueError("The original anchor is unavailable.")
@@ -149,7 +160,7 @@ def generate(worker,url,item,source,out):
     work = out/"generation"/name
     work.mkdir(parents=True,exist_ok=True)
     if single:
-        raws = list(sprite_keys.render(worker,url,item,source,out,[start],cells[left] if start or meta.get("loop") else None))
+        raws = sprite_keys.cached_render(worker,url,item,source,out,[start])
         engine = "qwen_image_edit_2511"
     else:
         def upload(index):
@@ -174,7 +185,7 @@ def generate(worker,url,item,source,out):
         engine = "wan2.2_flf2v"
     gen = time.monotonic()-t0
     worker.free_comfy_memory(url,unload_models=True)
-    session = worker.create_persistent_birefnet_session()
+    session = sprite_keys.cutout_session(worker,url)
     if session is None:
         raise RuntimeError("Repair requires BiRefNet.")
     size = meta["cellWidth"]
@@ -182,7 +193,10 @@ def generate(worker,url,item,source,out):
     for i,raw in raws:
         src,dst = work/f"{i}.png",work/f"{i}_cut.png"
         raw.save(src)
-        worker.run_birefnet_cutout(src,dst,size,round(size*.08),item["pixelArt"],base_url=url,session=session,anchor="bottom-center")
+        stats = {}
+        worker.run_birefnet_cutout(src,dst,size,round(size*.08),item["pixelArt"],base_url=url,session=session,
+                                   anchor="bottom-center",meta_out=stats)
+        meta.setdefault("topEdgeAlphaPixels",[None]*len(cells))[i] = stats.get("top_edge_alpha_pixels")
         with Image.open(dst) as cut:
             cell = cut.convert("RGBA")
         if not single:
@@ -192,7 +206,13 @@ def generate(worker,url,item,source,out):
         floor = sprite_keys.bottom(cells[i])
         if meta.get("action") not in ("jump","land") and meta.get("anchor") in ("bottom-center","rear-foot"):
             floor = max(sprite_keys.bottom(cells[j]) for j in (left,right))
-        edits.append(sprite_keys.ground(cell,floor))
+        if item.get("overhead") or item.get("bodyType") in sprite_keys.WALKERS:
+            edits.append(sprite_keys.ground(cell,floor))
+        else:
+            row = {}
+            edits.append(sprite_keys.register_cell(cell,cells[0],item["action"],item["facing"],floor,
+                         pixel=bool(item["pixelArt"]),phase=i/(len(cells)-1),report=row))
+            meta.setdefault("placement",[{} for _ in cells])[i] = row
     cells,receipt = splice(meta,cells,start,end,edits)
     meta.update(name=name,spriteSheet=name+"_sheet.png",framesBoard=name+"_frames_board.png",previewGif=name+"_preview.gif")
     sprite_keys.write_clip(out,meta,cells)
@@ -204,7 +224,7 @@ def generate(worker,url,item,source,out):
         receipt["timeline_sha256"]=hashlib.sha256(tl.read_bytes()).hexdigest()
     receipt.update(repair,endpoints=[left,right] if not single else [])
     (out/"repair.json").write_text(json.dumps(receipt,indent=2),encoding="utf8")
-    rec=dict(name=name,engine=engine,seed=item["seed"],anim_mode=item["animMode"],repair=repair,
+    rec=dict(name=name,engine=engine,seed=item["seed"],**(sprite_keys.sampling(work) if single else dict(steps=16)),anim_mode=item["animMode"],repair=repair,
              frames_generated=len(edits),target_frames=len(cells),loop=meta["loop"],
              gen_s=gen,pack_s=time.monotonic()-t0-gen,total_s=time.monotonic()-t0,
              outputs=sprite_keys.outputs(out,name))

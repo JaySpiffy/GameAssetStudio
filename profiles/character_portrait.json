@@ -1,0 +1,29 @@
+{
+  "profileName": "character_portrait",
+  "assetCategory": "portrait",
+  "anchor": "center",
+  "description": "Single anchor-linked dialogue bust, preserving face, age, hair and costume",
+  "mode": "concept",
+  "quant": "nvfp4",
+  "noLightning": true,
+  "easyCache": 0.15,
+  "steps": 20,
+  "cfg": 3.5,
+  "width": 768,
+  "height": 768,
+  "cutout": "birefnet",
+  "exportSize": 512,
+  "padMargin": 16,
+  "pixelArtGrid": 0,
+  "stylePrefix": "eye-level head and shoulders portrait, stable eye line, full hair and headwear in frame, One dialogue bust matching the anchor face, age, hair and clothing, centered with clear margins on a uniform solid #1B1E24 flat matte background, crisp readable silhouette:",
+  "negativePrompt": "full body, waist-down, legs, feet, miniature figure, diorama, cast shadow, scenery, ground tile, watermark, collage, text, cropped edges",
+  "cameraLock": "eye-level head and shoulders portrait, stable eye line, full hair and headwear in frame",
+  "cameraNegatives": [
+    "full body",
+    "waist-down",
+    "legs",
+    "feet",
+    "miniature figure",
+    "diorama"
+  ]
+}

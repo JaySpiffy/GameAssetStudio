@@ -1,0 +1,27 @@
+{
+  "profileName": "isometric_prop_sprite",
+  "assetCategory": "world_prop",
+  "anchor": "bottom-center",
+  "description": "Single isometric prop with selectable orientation and no ground tile",
+  "mode": "concept",
+  "quant": "nvfp4",
+  "noLightning": true,
+  "easyCache": 0.15,
+  "steps": 20,
+  "cfg": 3.5,
+  "width": 768,
+  "height": 768,
+  "cutout": "birefnet",
+  "exportSize": 256,
+  "padMargin": 16,
+  "pixelArtGrid": 0,
+  "stylePrefix": "orthographic isometric projection on a 2:1 ground diamond footprint, Single freestanding game prop, no ground tile, centered with clear margins on a uniform solid #1B1E24 flat matte background, crisp readable silhouette:",
+  "negativePrompt": "flat front view, 90-degree overhead, perspective vanishing point, horizon, cast shadow, scenery, ground tile, watermark, collage, text, cropped edges",
+  "cameraLock": "orthographic isometric projection on a 2:1 ground diamond footprint",
+  "cameraNegatives": [
+    "flat front view",
+    "90-degree overhead",
+    "perspective vanishing point",
+    "horizon"
+  ]
+}

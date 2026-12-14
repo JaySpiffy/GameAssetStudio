@@ -107,7 +107,7 @@ async def test_slice68_queue_visibility_and_scoped_cancel(monkeypatch: pytest.Mo
         assert q1["queue_status"] == "paused"
         assert q1["queue_position"] == 1
         assert q1["jobs_ahead"] == 1
-        assert q1["active_job_id"] == "job_active_b"
+        assert q1["active_job_id"] is None  # foreign project
         assert q1["active_job_project_id"] == "proj_b"
 
         q2 = await state.enqueue_batch_job(
@@ -131,11 +131,19 @@ async def test_slice68_queue_visibility_and_scoped_cancel(monkeypatch: pytest.Mo
 
         r_q_a = await client.get("/api/queue", params={"project_id": "proj_a"})
         d_a = await r_q_a.json()
+        assert "job_active_b" not in str(d_a)
         assert d_a["project_id"] == "proj_a"
         assert d_a["project_queued_count"] == 1
         assert len(d_a["items"]) == 1
         assert d_a["items"][0]["job_id"] == "job_q_a1"
         assert d_a["items"][0]["queue_position"] == 1
+
+        response = await client.get("/api/jobs/job_q_a1", params={"project_id":"proj_a"})
+        assert response.status == 200
+        details = await response.json()
+        assert details["queue_position"] == 1 and details["dispatch"]["batch"] == 1
+        assert "job_active_b" not in str(details) and "job_q_b2" not in str(details)
+        assert (await client.get("/api/jobs/job_q_a1", params={"project_id":"proj_b"})).status == 404
 
         # /api/job_state?job_id=...
         r_js = await client.get("/api/job_state", params={"job_id": "job_q_b2"})
@@ -319,7 +327,7 @@ def test_slice68_mcp_forwarding_and_skill_parity(monkeypatch: pytest.MonkeyPatch
     assert res_wait["project_id"] == "proj_mine"
     assert res_wait["queue_position"] == 2
     assert res_wait["jobs_ahead"] == 2
-    assert res_wait["active_job_id"] == "other_active"
+    assert res_wait["active_job_id"] is None
     assert res_wait["active_job_project_id"] == "proj_other"
 
     # 3-way SKILL.md SHA-256 parity

@@ -141,6 +141,7 @@ def _normalize_cues(
     default_duration_s: float,
     default_dsp_preset: str,
     default_loop: bool,
+    min_duration: float = 0.2,
     extra_defaults: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     ed = dict(extra_defaults or {})
@@ -150,7 +151,7 @@ def _normalize_cues(
             "cue_id": cid,
             "name": default_name,
             "prompt": default_prompt,
-            "duration_s": round(max(0.2, min(180.0, float(default_duration_s))), 3),
+            "duration_s": round(max(min_duration, min(180.0, float(default_duration_s))), 3),
             "dsp_preset": str(default_dsp_preset or "none").strip().lower(),
             "loop": bool(default_loop),
         }
@@ -172,7 +173,7 @@ def _normalize_cues(
         cdsp = str(c.get("dsp_preset") or default_dsp_preset or "none").strip().lower()
         if cdsp not in audio_post.DSP_PRESETS:
             raise ValueError(f"Unsupported DSP preset on cue {cname!r}: {cdsp!r}")
-        cdur = max(0.2, min(180.0, float(c.get("duration_s") or default_duration_s)))
+        cdur = max(min_duration, min(180.0, float(c.get("duration_s") or default_duration_s)))
         cloop = bool(c["loop"]) if "loop" in c else bool(default_loop)
         base_cid = sanitize_slug(str(c.get("cue_id") or cname), f"cue_{idx}")
         cid = base_cid
@@ -281,11 +282,12 @@ def create_audio_kit(
             "loop_crossfade_s": round(max(0.1, min(3.0, float(loop_crossfade_s))), 2),
         }
 
+    minimum = .1 if eng == "procedural_synth" else .2
     norm_cues = _normalize_cues(
         cues,
         default_name=clean_name,
         default_prompt=clean_prompt,
-        default_duration_s=duration_s,
+        default_duration_s=duration_s, min_duration=minimum,
         default_dsp_preset=dsp,
         default_loop=loop,
         extra_defaults=extra_defaults,
@@ -323,7 +325,7 @@ def create_audio_kit(
         "license_note": lic["license_note"],
         "prompt": clean_prompt or norm_cues[0]["prompt"],
         "negative_prompt": str(negative_prompt or "").strip(),
-        "duration_s": round(max(0.2, min(180.0, float(duration_s))), 3),
+        "duration_s": round(max(minimum, min(180.0, float(duration_s))), 3),
         "variants": max(1, min(8, int(variants))),
         "dsp_preset": dsp,
         "loop": bool(loop),

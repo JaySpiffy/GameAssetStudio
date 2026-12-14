@@ -4,8 +4,9 @@
 <meta charset="UTF-8">
 <link rel="icon" href="data:,">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Spiffy Asset Studio — Community 1.3.1 Beta</title>
+<title>Spiffy Asset Studio — Community 1.3.2 Beta</title>
 <link rel="stylesheet" href="/static/css/tokens.css?v=slice47">
+<link rel="stylesheet" href="/static/css/character_hub.css?v=132b4">
 <link rel="stylesheet" href="/static/css/layout.css?v=slice47">
 <link rel="stylesheet" href="/static/css/components.css?v=slice47">
 <link rel="stylesheet" href="/static/css/runtime_diagnostics.css?v=121">
@@ -20,7 +21,7 @@
       </div>
       <div style="min-width:0">
         <div class="brand-title">Spiffy Asset Studio</div>
-        <div class="brand-sub">Community 1.3.1 Beta</div>
+        <div class="brand-sub">Community 1.3.2 Beta</div>
       </div>
     </div>
 
@@ -53,6 +54,10 @@
 
     <div class="sidebar-section-label">Studios</div>
     <div class="sidebar-studios">
+      <button type="button" class="studio-rail-btn" id="railCharacterHub" aria-haspopup="dialog">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="9" r="3"/><path d="M5 21v-2a7 6 0 0 1 14 0v2M3 9V3h6m6 0h6v6"/></svg>
+        <span>Character Hub</span>
+      </button>
       <button type="button" class="studio-rail-btn" data-rail-cat="characters" data-rail-sub="hero" id="railHeroStudioBtn">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="8" r="4"/><path d="M4 20c0-4 4-6 8-6s8 2 8 6"/></svg>
         <span>Hero Sprites</span>
@@ -283,6 +288,7 @@
 
         <!-- Category Form: Characters & Creatures / Items -->
         <div id="composerStillsSection">
+          <button type="button" id="openCharacterHub" aria-haspopup="dialog" style="margin-bottom:12px">Open Character Hub</button>
           <div id="charSubModeBar" style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px;flex-wrap:wrap">
             <div class="seg" role="group" aria-label="Character creation mode">
               <button type="button" id="charSubHeroBtn" class="active">1. Design Hero Sprites</button>
@@ -305,8 +311,21 @@
               </div>
 
               <div>
+                <label class="field-label" for="stillCameraAngle">Camera Angle</label>
+                <select class="input" id="stillCameraAngle"><option value="auto">Automatic</option><option value="side">Side · 0°</option><option value="rpg_35">RPG · 35°</option><option value="rpg_40">RPG · 40°</option><option value="rpg_45">RPG · 45°</option><option value="rpg_55">High · 55°</option><option value="isometric">Isometric · 2:1</option><option value="overhead">Overhead · 90°</option><option value="portrait">Portrait</option></select>
                 <label class="field-label" for="profileSel">Art Style Profile</label>
                 <select class="input" id="profileSel"></select>
+                <label for="stillOrientation" class="field-label">Object facing</label>
+                <select class="input" id="stillOrientation"><option value="">Default</option>
+                  <option>north</option><option>north-east</option><option>east</option><option>south-east</option>
+                  <option>south</option><option>south-west</option><option>west</option><option>north-west</option></select>
+                <details><summary>Dialogue portrait · character_portrait</summary>
+                  <select class="input" id="portraitMode"><option value="bust">Single bust</option><option value="strip">Blink and speech · 4 cells</option></select>
+                  <label for="portraitReference">Reference framing</label>
+                  <select class="input" id="portraitReference"><option value="auto">Detect full figure</option><option value="bust">Already a bust · keep original</option><option value="full_body">Full figure · crop to shoulders</option></select>
+                  <input class="input" id="portraitJob" placeholder="Anchor job ID">
+                  <input class="input" id="portraitFile" placeholder="Anchor PNG filename">
+                </details>
               </div>
 
               <div>
@@ -480,6 +499,8 @@
               </div>
 
               <div>
+                <label class="field-label" for="dirCameraAngle">Camera Angle</label>
+                <select class="input" id="dirCameraAngle"><option value="auto">Automatic</option><option value="side">Side · 0°</option><option value="rpg_35">RPG · 35°</option><option value="rpg_40">RPG · 40°</option><option value="rpg_45">RPG · 45°</option><option value="rpg_55">High · 55°</option><option value="isometric">Isometric · 2:1</option><option value="overhead">Overhead · 90°</option></select>
                 <label class="field-label" for="dirCharModeSel">Direction Layout</label>
                 <select class="input" id="dirCharModeSel">
                   <option value="8dir" selected>8-Direction Compass (S, SE, E, NE, N, NW, W, SW)</option>
@@ -689,13 +710,27 @@
                 <option value="fluid_video">Fluid Video · Wan 2.2</option>
                 <option value="keyframe_sprites">Keyframe Sprites · Qwen Edit</option>
               </select>
+              <details><summary>Keyframe wardrobe</summary>
+                <label for="animAccessorySide">Accessory position</label>
+                <select class="input" id="animAccessorySide"><option value="auto">As drawn</option>
+                  <option value="left">Screen left</option><option value="right">Screen right</option></select>
+                <label><input type="checkbox" id="animEquipmentFree"> Body and clothing only</label>
+              </details>
               <label class="field-label" for="animPresetSel">Animation Type</label>
               <select class="input" id="animPresetSel">
-                <option value="run" hidden>Run</option>
-                <option value="jump" hidden>Jump</option>
-                <option value="land" hidden>Land</option>
-                <option value="tap" hidden>Tap</option>
-                <option value="ram" hidden>Ram</option>
+                <option value="walk" data-key hidden>Walk</option>
+                <option value="run" data-key hidden>Run</option>
+                <option value="jump" data-key hidden>Jump</option>
+                <option value="land" data-key hidden>Land</option>
+                <option value="crouch" data-key hidden>Crouch</option>
+                <option value="dash" data-key hidden>Dash</option>
+                <option value="punch" data-key hidden>Punch</option>
+                <option value="kick" data-key hidden>Kick</option>
+                <option value="slash" data-key hidden>Slash</option>
+                <option value="thrust" data-key hidden>Thrust</option>
+                <option value="cast" data-key hidden>Cast</option>
+                <option value="block" data-key hidden>Block</option>
+                <option value="interact" data-key hidden>Interact</option>
                 <option value="idle" selected>Idle Breathing Loop</option>
                 <option value="walk_cycle">Walk Cycle (Loop)</option>
                 <option value="attack">Melee Attack (Wind-up -> Strike -> Recover)</option>
@@ -744,6 +779,11 @@
                 <option value="16">16 FPS</option>
                 <option value="24">24 FPS</option>
               </select>
+              <details id="animCustom" hidden>
+                <summary>Custom pose beats (optional)</summary>
+                <label for="animBeats">One pose per line, 4–6 lines. Each line sets one frame.</label>
+                <textarea class="input" rows="5" id="animBeats" placeholder="Ready&#10;Reach forward&#10;Turn the handle&#10;Release"></textarea>
+              </details>
             </div>
 
             <div>
@@ -2338,6 +2378,7 @@
               <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--dim);margin-top:6px;flex-wrap:wrap;gap:6px">
                 <span><span class="dot" id="dotBiref"></span> <span id="txtBiref">BiRefNet</span></span>
                 <span><span class="dot" id="dotWs"></span> <span id="txtWs">WS</span></span>
+                <span id="gpuSwitchHint" style="order:1;overflow-wrap:anywhere"></span>
                 <span id="gpuStats">Util 0%</span>
               </div>
               <div class="log-box" id="logBox"></div>
@@ -3531,6 +3572,7 @@
       <div><label class="field-label" for="dcLightDelta">Lightness Delta</label><input class="input" id="dcLightDelta" type="number" step="0.02" min="-0.4" max="0.4" value="0.0"></div>
       <div class="full-span">
         <label style="font-size:12px;display:inline-flex;align-items:center;gap:6px"><input type="checkbox" id="dcPreserveOutlines" checked> Preserve Dark Pixel Outlines</label>
+        <label><input type="checkbox" id="dcGarmentOnly" checked> Torso only · protect head and extremities</label>
       </div>
     </div>
     <div style="display:flex;justify-content:flex-end;gap:8px">
@@ -3674,8 +3716,19 @@
 <div class="toast-bar" id="toastBar" role="status" aria-live="polite"></div>
 
 
-<script src="/static/js/app_core.js?v=131-stage1"></script>
-<script src="/static/js/app_studios.js?v=131-stage1"></script>
+<script src="/static/js/app_core.js?v=132b5"></script>
+<dialog id="characterHub" aria-label="Character Hub">
+  <div class="ch-top">
+    <h2>Character Hub</h2><span id="chProject"></span>
+    <select id="chSelect" aria-label="Active character"></select>
+    <button data-hub="new">New character</button>
+    <button data-hub="close" aria-label="Close Character Hub">Close</button>
+  </div>
+  <div id="chNotice" role="status" aria-live="polite"></div>
+  <div id="chPage"></div>
+</dialog>
+<script defer src="/static/js/character_hub.js?v=132b4"></script>
+<script src="/static/js/app_studios.js?v=132-b1a"></script>
 <script src="/static/js/app_workbench.js?v=slice47"></script>
 <script src="/static/js/app_canvas_stages.js?v=131-stage1"></script>
 <script src="/static/js/app_pro_editors.js?v=slice47"></script>

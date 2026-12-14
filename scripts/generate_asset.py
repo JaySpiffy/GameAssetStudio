@@ -475,12 +475,13 @@ def query_gpu_mem_used_mb(base_url: str | None = None) -> int | None:
     except Exception:
         pass
     try:
+        from studio_runtime.gpu_select import smi_command
         out = subprocess.check_output(
-            ["nvidia-smi", "--query-gpu=memory.used", "--format=csv,noheader,nounits"],
+            [*smi_command(), "--query-gpu=memory.used", "--format=csv,noheader,nounits"],
             text=True,
             timeout=3,
         )
-        return int(out.strip().splitlines()[0])
+        return int(out.strip())
     except Exception:
         return None
 

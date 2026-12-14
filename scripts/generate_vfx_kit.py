@@ -158,6 +158,14 @@ def _generate_wan22_vfx_frames(
         return frames, anim_mode, wan_s
 
 
+def effect_subject(effect):
+    return {"slash": "one tapered crescent slash with two clean tips",
+            "projectile": "one compact projectile with a directional trail",
+            "smoke_plume": "one soft curling smoke plume with a diffuse top",
+            "aura_loop": "continuous surrounding aura with an open centre",
+            "burst": "radial burst"}.get(effect, "isolated effect")
+
+
 def _prepare_vfx_still_entry(
     kit: dict[str, Any],
     *,
@@ -210,7 +218,7 @@ def _prepare_vfx_still_entry(
     base_neg_parts = [p.strip() for p in f"text, watermark, border, UI frame, characters, ground terrain, {prof_neg}".split(",") if p.strip()]
     dedup_base_neg = ", ".join(dict.fromkeys(base_neg_parts))
     vfx_p, vfx_n = style_guide.inject_style_into_prompt(
-        f"{px_hint}single centered isolated 2D game visual effect impact, {vfx_bg_clause}, {kit['prompt']}",
+        f"{px_hint}single centered isolated 2D game visual effect, {effect_subject(kit['effect_type'])}, {vfx_bg_clause}, {kit['prompt']}",
         dedup_base_neg,
         d_vfx,
         using_style_refs=False,

@@ -143,7 +143,9 @@ def test_pixel_ortho_and_world_tile_profiles_under_top_down_style_bible(
                 neg = mdata["stills"][0]["negative"]
                 assert "3/4 overhead" not in prompt.lower()
                 assert "flat front-facing orthographic" in prompt.lower()
-                assert "zero 45-degree corner tilt" in prompt.lower()
+                assert "0-degree yaw" in prompt.lower()
+                assert "strictly two visible planes" in prompt.lower()
+                assert "45-degree corner tilt" not in prompt.lower()
                 assert "isometric" in neg.lower()
                 assert "45-degree diagonal base" in neg.lower()
 
@@ -402,12 +404,17 @@ def test_wan_attack_no_reversed_duplicate_and_pixel_pinhole_healed(
         lambda *_a, **_k: {"qa_score": 100, "qa_grade": "pass", "qa_flags": []},
     )
 
-    generate_directional_character.run_generation(
+    held = generate_directional_character.run_generation(
         "shopkeeper_attack_test",
         anim_mode="gpu_wan",
         job_id="20261124_040001_dir_shopkeeper",
     )
 
+    assert not captured_stage_b and held["status"] == "turnaround_review"
+    generate_directional_character.run_generation(
+        "shopkeeper_attack_test", anim_mode="gpu_wan", stage_only="b",
+        resume_digest=held["turnaround_review"]["digest"], job_id="20261124_040001_dir_shopkeeper",
+    )
     assert len(captured_stage_b) == 1
     anim_jobs = captured_stage_b[0]["animations"]
     attack_jobs = [a for a in anim_jobs if str(a["name"]).startswith("attack_")]

@@ -474,6 +474,7 @@ def ingest_sprite_sheet_animation(
     frame_count: int | None = None,
     extra_sheets: list[dict[str, Any]] | None = None,
     pre_sliced_frames: list[Image.Image] | None = None,
+    cell_sources: list | None = None, source_project: str = "",
     cleanup_preset: str = "auto",
     alpha_cutoff: int = 8,
     defringe_strength: float = 0.15,
@@ -520,6 +521,7 @@ def ingest_sprite_sheet_animation(
     input_mode = "single_sheet"
     input_sheet_count = 0
 
+    source_images = []
     if pre_sliced_frames is not None:
         if not pre_sliced_frames:
             raise ValueError("pre_sliced_frames must contain at least one frame")
@@ -527,6 +529,7 @@ def ingest_sprite_sheet_animation(
             raise ValueError("pre_sliced_frames exceeds 128-frame limit")
         input_mode = "frame_list"
         raw_list = [f.convert("RGBA") for f in pre_sliced_frames]
+        source_images = raw_list
         cleaned_list: list[Image.Image] = []
         for idx, rf in enumerate(raw_list):
             cf, mode_used = clean_sheet_image(
@@ -618,6 +621,8 @@ def ingest_sprite_sheet_animation(
                 source_order=None,
             )
             for item in part_sliced:
+                x,y,w,h=item["rect"]
+                source_images.append(s_raw.crop((x,y,x+w,y+h)))
                 item["sheet_index"] = s_idx
                 sliced_raw.append(item)
 
@@ -643,6 +648,9 @@ def ingest_sprite_sheet_animation(
             ent["index"] = out_i
             ent["source_index"] = out_i
             sliced.append(ent)
+    from studio_runtime import model_ledger
+    ledger = model_ledger.import_cells(job_dir.parent,source_project,source_images,cell_sources,
+                                       [item["source_index"] for item in sliced])
     n_frames = len(sliced)
 
     # Apply per-frame floor-shadow cleanup if requested & recompute per-frame hashes/anchors
@@ -939,6 +947,7 @@ def ingest_sprite_sheet_animation(
         timeline_seeded = True
 
     return {
+        "model_ledger": ledger,
         "anim_name": clean_name,
         "asset_id": f"anim:{clean_name}",
         "sheet_file": sheet_path.name,

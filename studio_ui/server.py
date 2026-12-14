@@ -222,6 +222,11 @@ BUILTIN_PROFILES = {
     "vfx_sprite.json",
     "topdown_prop_sprite.json",
     "overhead_90_prop.json",
+    "topdown_34_prop_sprite.json",
+    "sideview_prop_sprite.json",
+    "isometric_prop_sprite.json",
+    "overhead_90_character.json",
+    "character_portrait.json",
     "world_prop_sprite.json",
     "world_tile_texture.json",
 }
@@ -813,30 +818,8 @@ def _list_profiles() -> list[dict[str, Any]]:
 
 
 async def _query_nvidia_smi() -> dict[str, Any]:
-    try:
-        proc = await asyncio.create_subprocess_exec(
-            "nvidia-smi",
-            "--query-gpu=name,memory.used,memory.total,utilization.gpu,temperature.gpu,power.draw",
-            "--format=csv,noheader,nounits",
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=2.5)
-        if proc.returncode != 0:
-            return {"available": False}
-        line = stdout.decode("utf-8", errors="replace").strip().splitlines()[0]
-        parts = [x.strip() for x in line.split(",")]
-        return {
-            "available": True,
-            "gpu_name": parts[0],
-            "vram_used_mb": int(float(parts[1])),
-            "vram_total_mb": int(float(parts[2])),
-            "gpu_util_pct": int(float(parts[3])),
-            "temp_c": int(float(parts[4])),
-            "power_w": round(float(parts[5]), 1),
-        }
-    except Exception as exc:
-        return {"available": False, "error": str(exc)}
+    from studio_runtime import gpu_select
+    return await asyncio.to_thread(gpu_select.telemetry)
 
 
 _JOB_SCAN_CACHE_LOCK = threading.Lock()
@@ -1226,6 +1209,7 @@ def _scan_job_assets_sync(job_id: str) -> dict[str, Any]:
             "moved_pct": rec.get("pctMovedPixelsGt15"),
             "seed": rec.get("seed"),
             "anim_mode": rec.get("anim_mode"),
+            "loop": anim_json_data.get("loop", rec.get("loop", True)),
             "file": gp.name,
             "mtime": gp.stat().st_mtime,
         }
@@ -1475,12 +1459,33 @@ def _infer_queue_model_family(item: dict[str, Any]) -> str:
     return "qwen_nvfp4"
 
 
+MAX_QUEUE_BYPASSES = 3
+
+
+def _age_waiters(items, batch):
+    """One bypass per dispatch, including a later item added through coalescing."""
+    selected = {id(x) for x in batch}
+    passed = False
+    for item in reversed(items):
+        if id(item) in selected:
+            passed = True
+        elif passed and item.get("status") == "queued":
+            item["bypasses"] = item.get("bypasses", 0) + 1
+
+
 def _pick_next_queued_item(
     queue_items: list[dict[str, Any]],
     last_family: str | None = None,
 ) -> dict[str, Any] | None:
     """Pick next queued job matching last_family first (FIFO within family) to avoid model reloads."""
     queued = [it for it in queue_items if it.get("status") == "queued"]
+    # No choice, including a matching family, may skip a capped waiter.
+    for index, entry in enumerate(queued):
+        if entry.get("bypasses", 0) >= MAX_QUEUE_BYPASSES:
+            if index == 0:
+                return entry
+            queued = queued[:index]
+            break
     if not queued:
         return None
     if last_family:
@@ -1653,6 +1658,16 @@ def _collect_coalescable_vfx_batch(
 
 
 def _dispatch_batch(items, next_item):
+    # Limit coalescing too. Selecting an older item must not bring a newer
+    # peer across a different project or family already at the bypass cap.
+    for idx, item in enumerate(items):
+        if item.get("status") == "queued" and item.get("bypasses", 0) >= MAX_QUEUE_BYPASSES:
+            items = items[:idx+1] if item is next_item else items[:idx]
+            break
+    return _group_dispatch(items, next_item)
+
+
+def _group_dispatch(items, next_item):
     """Shared dispatch plan for queue position estimates and the worker."""
     batch = _collect_coalescable_dir_batch(items, next_item)
     coalesced_dir = len(batch) >= 2
@@ -1672,12 +1687,21 @@ def _dispatch_batch(items, next_item):
 
 
 def _dispatch_order(items, family):
-    pending = [item for item in items if item.get("status") == "queued"]
+    # Simulate on copies so repeated status calls never affect dispatch.
+    pending = [dict(item) for item in items if item.get("status") == "queued"]
     ordered = []
+    group = 0
     while pending:
+        group += 1
         first = _pick_next_queued_item(pending, family)
+        reason = ("bounded_wait" if first.get("bypasses", 0) >= MAX_QUEUE_BYPASSES
+                  else "model_affinity" if first is not pending[0] else "arrival")
         *_, batch, family = _dispatch_batch(pending, first)
+        for item in batch:
+            item["dispatch"] = dict(batch=group, group_size=len(batch), model_family=family,
+                                    reason=reason, bypass_limit=MAX_QUEUE_BYPASSES)
         ordered.extend(batch)
+        _age_waiters(pending, batch)
         used = {id(item) for item in batch}
         pending = [item for item in pending if id(item) not in used]
     return ordered
@@ -1862,7 +1886,7 @@ class StudioState:
         active_pid = self.job.get("project_id") if self.job.get("running") else (active.get("project_id") if active else None)
         snap: dict[str, Any] = {
             "paused": self.queue_paused,
-            "active_job_id": active_jid,
+            "active_job_id": active_jid if not clean_pid or active_pid == clean_pid else None,
             "active_job_project_id": active_pid,
             "gpu_interactive_active": self.gpu_interactive_active,
             "queued_count": len(queued),
@@ -1917,6 +1941,9 @@ class StudioState:
             "preflight": self.preflight,
             "schema_version": SCHEMA_VERSION,
             "capabilities": _studio_capabilities(),
+            "gpus": self.telemetry.get("gpus", []),
+            "selected_gpu": self.telemetry.get("selected_gpu"),
+            "gpu_switch_hint": self.telemetry.get("gpu_switch_hint", ""),
             "telemetry": self.telemetry,
             "comfy": self.comfy,
             "job": self.worker_status(),
@@ -2029,7 +2056,7 @@ class StudioState:
             if active or not self._has_polled_gpu:
                 gpu = await _query_nvidia_smi()
                 if not gpu.get("available") and comfy_vram.get("available"):
-                    gpu = comfy_vram
+                    gpu = {**gpu, **comfy_vram}
                 self._gpu_cache = gpu
                 self._has_polled_gpu = True
             else:
@@ -2244,7 +2271,8 @@ class StudioState:
             "queue_status": q_status,
             "queue_position": q_pos,
             "jobs_ahead": jobs_ahead,
-            "active_job_id": active_jid,
+            "active_job_id": active_jid if active_pid == project_id else None,
+            "dispatch": next((it.get("dispatch") for it in queued if it.get("job_id")==job_id), None),
             "active_job_project_id": active_pid,
         }
 
@@ -2262,6 +2290,7 @@ class StudioState:
                             self.queue_event.clear()
                             break
                         batch, anim_batch, vfx_batch, active_batch, self.last_model_family = _dispatch_batch(self.queue_items, next_item)
+                        _age_waiters(self.queue_items, active_batch)
                         coalesced_dir = len(batch) >= 2
                         coalesced_anim = len(anim_batch) >= 2
                         coalesced_vfx = len(vfx_batch) >= 2
@@ -3105,26 +3134,6 @@ def _populate_pack_items(
             if px is not None and py is not None:
                 still_rec["pivot_x"] = px
                 still_rec["pivot_y"] = py
-            if include_godot:
-                gd_scenes = pack_dir / "godot" / "scenes"
-                gd_scenes.mkdir(parents=True, exist_ok=True)
-                scene_rel = f"godot/scenes/{name}.tscn"
-                (pack_dir / scene_rel).write_text(
-                    export_formats.build_godot_still_scene_tscn(
-                        name,
-                        f"sprites/{dst_name}",
-                        res_root,
-                        h,
-                        width=w,
-                        contact_y=export_formats.painted_bottom(dst_file),
-                        pivot_x=px,
-                        pivot_y=py,
-                        pixel_crisp=item_pixel_crisp,
-                    ),
-                    encoding="utf-8",
-                )
-                godot_files.append(scene_rel)
-                still_rec["godot_scene"] = scene_rel
             if ((asset.get("asset_category") == "world_backdrop" or re.search(r"(?i)(?:^|_)sky(?:_|$)", name))
                     and not re.search(r"(?i)(?:^|_)(title|poster)(?:_|$)", name)):
                 seam = asset_qa.analyze_backdrop_seam_qa(dst_file)
@@ -3138,7 +3147,31 @@ def _populate_pack_items(
                         still_rec["before_wrap"] = seam
                         seam = check
                 still_rec.update(horizontal_wrap_checked=True, seamless_horizontal=not seam["flagged"], seam_check=seam)
+            still_rec.update(human_review_required=bool(asset.get("human_review_required", True)),
+                             qa_flags=list(asset.get("qa_flags") or []))
             still_rec["model_ledger"] = model_ledger.with_edits(job_dir, str(asset["id"]), ledgers[job_id])
+            material_maps.attach_saved_maps(job_dir, str(asset["id"]), dst_file, pack_dir, still_rec)
+            if include_godot:
+                gd_scenes = pack_dir / "godot" / "scenes"
+                gd_scenes.mkdir(parents=True, exist_ok=True)
+                scene_rel = f"godot/scenes/{name}.tscn"
+                (pack_dir / scene_rel).write_text(
+                    export_formats.build_godot_still_scene_tscn(
+                        name,
+                        f"sprites/{dst_name}",
+                        res_root,
+                        h,
+                        width=w,
+                        material_maps=still_rec.get("material_maps"),
+                        contact_y=export_formats.painted_bottom(dst_file),
+                        pivot_x=px,
+                        pivot_y=py,
+                        pixel_crisp=item_pixel_crisp,
+                    ),
+                    encoding="utf-8",
+                )
+                godot_files.append(scene_rel)
+                still_rec["godot_scene"] = scene_rel
             sprites_meta.append(still_rec)
         elif kind == "animation":
             out_name = raw_name
@@ -3357,7 +3390,10 @@ def _populate_pack_items(
                 }
                 if atlas_packing_info is not None:
                     anim_rec["atlas_packing"] = atlas_packing_info
+                anim_rec.update(human_review_required=bool(asset.get("human_review_required", True)),
+                                qa_flags=list(asset.get("qa_flags") or []))
                 anim_rec["model_ledger"] = model_ledger.with_edits(job_dir, str(asset["id"]), ledgers[job_id])
+                material_maps.attach_saved_maps(job_dir, str(asset["id"]), dst_sheet, pack_dir, anim_rec)
                 animations_meta.append(anim_rec)
 
     return sprites_meta, animations_meta, godot_files, aseprite_files, combined_clips
@@ -4316,6 +4352,7 @@ def build_app(state: StudioState) -> web.Application:
             snap['queue'] = state.queue_snapshot(discovery=True)
         return web.json_response(snap)
 
+    @routes.get("/api/jobs/{job_id}")
     @routes.get("/api/job_state")
     async def api_job_state(req: web.Request) -> web.Response:
         if state.job["running"] and state.job["started_at"]:
@@ -4327,7 +4364,7 @@ def build_app(state: StudioState) -> web.Application:
             "active_job_id": q_snap.get("active_job_id"),
             "active_job_project_id": q_snap.get("active_job_project_id"),
         }
-        q_jid = str(req.query.get("job_id") or "").strip()
+        q_jid = str(req.match_info.get("job_id") or req.query.get("job_id") or "").strip()
         if q_jid:
             matched = next(
                 (it for it in reversed(state.queue_items) if str(it.get("job_id") or it.get("id") or "") == q_jid),
@@ -4340,11 +4377,17 @@ def build_app(state: StudioState) -> web.Application:
                         matched = json.loads(js_file.read_text(encoding="utf-8"))
                 except Exception:
                     matched = None
-            queued_ids = [
-                str(it.get("job_id") or it.get("id") or "")
-                for it in state.queue_items
-                if it.get("status") == "queued"
-            ]
+            pid = matched.get("project_id") if isinstance(matched, dict) else None
+            if req.query.get("project_id") and req.query["project_id"] != pid:
+                raise web.HTTPNotFound(text="Job not found in project")
+            planned = _dispatch_order(state.queue_items, getattr(state, "last_model_family", None))
+            queued_ids = [it.get("job_id") for it in planned]
+            payload["dispatch"] = next((it["dispatch"] for it in planned if it["job_id"] == q_jid), None)
+            q_snap["items"] = [it for it in q_snap["items"] if it.get("project_id") == pid
+                               and (pid or it.get("job_id") == q_jid)]
+            if q_snap.get("active_job_project_id") != pid or not pid and q_snap.get("active_job_id") != q_jid:
+                payload["active_job_id"] = q_snap["active_job_id"] = None
+                payload["job"] = {"running": bool(state.job.get("running")), "stage": "busy" if state.job.get("running") else "idle"}
             if isinstance(matched, dict) and matched.get("status") == "queued" and q_jid in queued_ids:
                 q_pos: int | None = queued_ids.index(q_jid) + 1
                 jobs_ahead = (q_pos - 1) + (1 if state.job.get("running") else 0)
@@ -4488,7 +4531,26 @@ def build_app(state: StudioState) -> web.Application:
                 prof_cat = "world_prop"
             else:
                 prof_cat = "still"
-        camera_lock = str(prof_data.get("cameraLock") or "").strip()
+        from studio_runtime import camera
+        try:
+            camera_lock = camera.resolve(dict(prof_data, assetCategory=prof_cat), body)
+        except ValueError as exc:
+            raise web.HTTPBadRequest(text=str(exc)) from exc
+        prof_data["negativePrompt"] = camera.negatives(prof_data, camera_lock)
+        portrait_mode = body.get("portrait_mode", body.get("portraitMode", "bust"))
+        portrait_ref = body.get("portrait_reference", body.get("portraitReference", "auto"))
+        if portrait_ref not in camera.PORTRAIT_REFERENCE_MODES:
+            raise web.HTTPBadRequest(text="Choose auto, full_body or bust for portrait_reference")
+        if portrait_mode not in ("bust", "strip"):
+            raise web.HTTPBadRequest(text="Choose bust or strip")
+        if portrait_mode == "strip":
+            if prof_cat != "portrait" or not (body.get("refJobId") or body.get("ref_job_id")) or len(items) != 1:
+                raise web.HTTPBadRequest(text="A portrait strip requires one brief, character_portrait and a reference job and file")
+            items = camera.expressions(items)
+        eye_rows = body.get("portrait_eye_rows")
+        if eye_rows is not None and not (isinstance(eye_rows,list) and len(eye_rows)==4
+                                          and all(type(i) is int and i>0 for i in eye_rows)):
+            raise web.HTTPBadRequest(text="Supply four positive eye rows")
         negative_lock = str(prof_data.get("negativeLock") or "").strip()
 
         req_subject_type = str(body.get("subjectType") or body.get("subject_type") or "").strip().lower()
@@ -4525,23 +4587,27 @@ def build_app(state: StudioState) -> web.Application:
         label = _sanitize_slug(str(body.get("jobName", "")), "stills")
         job_id, job_dir = _unique_job_id(f"{ts}_{label}")
 
+        portrait_crop = None
         ref_matte_path: Path | None = None
         if ref_src_path is not None:
-            def _make_edit_matte() -> Path:
+            def _make_edit_matte():
+                crop = None
                 m_out = job_dir / "_ref_source_matte.png"
                 canvas = Image.new("RGBA", (768, 768), (27, 30, 36, 255))
                 with Image.open(ref_src_path) as im:
                     spr = im.convert("RGBA")
-                    max_box = 560
+                    if prof_cat == "portrait":
+                        spr, crop = camera.portrait_reference(spr, portrait_ref)
+                    max_box = 704 if crop else 560
                     scale = min(max_box / max(1, spr.width), max_box / max(1, spr.height))
                     nw = max(1, int(round(spr.width * scale)))
                     nh = max(1, int(round(spr.height * scale)))
                     resized = spr.resize((nw, nh), Image.Resampling.LANCZOS)
                     canvas.alpha_composite(resized, ((768 - nw) // 2, (768 - nh) // 2))
                 canvas.convert("RGB").save(m_out, "PNG")
-                return m_out
+                return m_out, crop
 
-            ref_matte_path = await asyncio.to_thread(_make_edit_matte)
+            ref_matte_path, portrait_crop = await asyncio.to_thread(_make_edit_matte)
 
         req_quant = str(body.get("quant") or "").strip().lower()
         raw_eff_quant = req_quant if req_quant in {"auto", "q4", "q6", "nvfp4"} else str(prof_data.get("quant", "auto"))
@@ -4704,6 +4770,8 @@ def build_app(state: StudioState) -> web.Application:
             if ref_matte_path is not None and ref_src_path is not None:
                 item_entry["mode"] = "style"
                 item_entry["heroRef"] = str(ref_src_path)
+                if prof_cat == "portrait":
+                    item_entry.update(portraitCrop=portrait_crop, portraitReference=portrait_ref)
                 if active_dir and style_guide.is_identity_edit(pr):
                     item_entry["prompt"] = style_guide.reference_edit_prompt(
                         pr, ref_src_path, req_subject_type, _source_still_prompt(ref_src_path))
@@ -4722,6 +4790,16 @@ def build_app(state: StudioState) -> web.Application:
                 combined_refs = [ref_matte_path] + [r for r in eff_refs if Path(r).resolve() != ref_src_path.resolve()][:2]
                 for r_idx, r_path in enumerate(combined_refs[:3], start=1):
                     item_entry[f"ref{r_idx}"] = str(r_path)
+            if camera_lock or (prof_cat in ("ui_icon", "portrait", "world_prop", "item") and item_entry.get("rawPrompt")):
+                item_entry["prompt"] = camera.protect(item_entry["prompt"], prof_data, camera_lock)
+                item_entry["rawPrompt"] = True
+                item_entry["negative"] = ", ".join(dict.fromkeys(filter(None, (
+                    item_entry.get("negative"), prof_data.get("negativePrompt")))))
+            if prof_data.get("roundNegative") and camera.front_alignment(pr) != camera.STRAIGHT_FRONT:
+                negatives = (item_entry.get("negative") or "").split(", ")
+                item_entry["negative"] = ", ".join(dict.fromkeys(filter(None, negatives + [prof_data["roundNegative"]])))
+            if camera_lock:
+                item_entry["resolvedCamera"] = camera_lock
             stills_list.append(item_entry)
 
         manifest: dict[str, Any] = {
@@ -4729,6 +4807,7 @@ def build_app(state: StudioState) -> web.Application:
             **({"sourceJobId": ref_job_id, "sourceHeroFile": ref_file} if (ref_job_id and ref_file) else {}),
             "defaults": manifest_defaults,
             "stills": stills_list,
+            **({"portraitStrip": True, "portraitEyeRows": eye_rows} if portrait_mode == "strip" else {}),
         }
         if active_dir and directives is not None:
             manifest["projectStyleGuide"] = directives
@@ -5257,6 +5336,7 @@ def build_app(state: StudioState) -> web.Application:
                     frame_count=frame_count,
                     extra_sheets=extra_sheets,
                     pre_sliced_frames=pre_sliced_frames,
+                    cell_sources=body.get("cellSources",body.get("cell_sources")), source_project=project_id,
                     cleanup_preset=cleanup_preset,
                     alpha_cutoff=alpha_cutoff,
                     defringe_strength=defringe_strength,
@@ -5313,6 +5393,7 @@ def build_app(state: StudioState) -> web.Application:
         }
         summary = {
             "source_kind": "imported_sheet",
+            "model_ledger": res["model_ledger"],
             "wall_total_s": elapsed_s,
             "stills_count": 0,
             "fusions_count": 0,
@@ -5639,6 +5720,9 @@ def build_app(state: StudioState) -> web.Application:
         except ValueError as exc:
             raise web.HTTPBadRequest(text=str(exc)) from exc
         animation_mode = merged_in.get("animationMode") or merged_in.get("animation_mode") or "fluid_video"
+        custom_beats = merged_in.get("pose_beats", merged_in.get("poseBeats"))
+        if custom_beats is not None and animation_mode!="keyframe_sprites":
+            raise web.HTTPBadRequest(text="pose_beats requires Keyframe Sprites")
         if animation_mode not in ("fluid_video","keyframe_sprites"):
             raise web.HTTPBadRequest(text="Unknown animation mode")
         if animation_mode == "keyframe_sprites":
@@ -5649,19 +5733,30 @@ def build_app(state: StudioState) -> web.Application:
                     "customPoseJoints", "custom_pose_joints", "customPoseKeyframes", "custom_pose_keyframes")):
                 raise web.HTTPBadRequest(text="Keyframe sprites use one anchor. Clear end poses and custom video controls.")
             action = str(merged_in.get("keyAction") or merged_in.get("key_action") or preset)
-            count = int(raw_tf) if raw_tf is not None else 4
+            count = int(raw_tf) if raw_tf is not None else (len(custom_beats) if isinstance(custom_beats,list) else 4)
             try:
-                sprite_keys.beats(action, count)
+                names = sprite_keys.beats(action, count, custom_beats)
+                settings = sprite_keys.quality(merged_in)
             except ValueError as exc:
                 raise web.HTTPBadRequest(text=str(exc)) from exc
+            if not custom_beats and action in ("death","ko"):
+                prompt = "One-way collapse to a fully horizontal prone rest. " + prompt
             strategy = merged_in.get("keyStrategy", "grid" if count == 4 else "sequential")
             if strategy not in ("grid", "sequential") or (strategy=="grid" and count!=4):
                 raise web.HTTPBadRequest(text="A 2x2 grid requires four frames.")
             item = dict(name=f"{base_name}_{action}", start=str(src_path), out=str(job_dir), seed=seed,
-                        animMode="keyframe_sprites", action=action, keyStrategy=strategy, bodyType=motion_body,
+                        animMode="keyframe_sprites", action=action, keyStrategy=strategy, **settings, bodyType=motion_body,
                         targetFrames=count, cellSize=cell_size if raw_cs is not None else 512, pixelArt=pixel_art_grid,
+                        accessorySide=merged_in.get("accessorySide", "auto"),
+                        equipmentFree=merged_in.get("equipmentFree", False),
                         keyBrief=prompt, prompt=prompt, fps=fps, facing=str(merged_in.get("facing") or "e"),
-                        loop=action in ("walk","walk_cycle","run","idle"), pingpong=False)
+                        loop=action in ("walk","walk_cycle","run","idle"), pingpong=False, returnToStart=False)
+            if custom_beats is not None:
+                item["poseBeats"] = names
+            try:
+                sprite_keys.costume_hint(item)
+            except ValueError as exc:
+                raise web.HTTPBadRequest(text=str(exc)) from exc
             return item, {}, project_id or "", character_id or "", []
 
         if not prompt and preset == "attack" and end_path is not None and not keyframe_chain and loop_mode != "pingpong":
@@ -6294,7 +6389,7 @@ def build_app(state: StudioState) -> web.Application:
             raise web.HTTPBadRequest(text=f"Batch item count exceeds limit ({len(raw_items)} > {MAX_BATCH_ITEMS_HARD})")
 
         shared_keys = (
-            "animationMode", "animation_mode", "keyStrategy",
+            "animationMode", "animation_mode", "tier", "noLightning", "no_lightning", "keyStrategy", "accessorySide", "equipmentFree",
             "projectId", "project_id", "useProjectStyle", "use_project_style",
             "qualityTier", "quality_tier", "fps", "targetFrames", "target_frames",
             "cellSize", "cell_size", "pixelArtGrid", "pixel_art_grid", "pixelArt",
@@ -6996,6 +7091,20 @@ def build_app(state: StudioState) -> web.Application:
         await state.broadcast("assets", updated)
         return web.json_response({"ok": True, "approval_source": approval_source, **updated})
 
+    @routes.get("/api/projects/{project_id}/character_hub")
+    async def api_character_hub(req: web.Request) -> web.Response:
+        from studio_runtime import character_hub
+        try:
+            project = await asyncio.to_thread(projects.get_project, PROJECTS_ROOT, req.match_info["project_id"])
+            if not project:
+                raise web.HTTPNotFound(text="Project not found")
+            result = await asyncio.to_thread(
+                character_hub.collect, project, req.query.get("character_id",""), JOBS_ROOT, DIRECTIONAL_KITS_ROOT,
+                lambda cid: character_identity.load_character_identity(CHARACTERS_ROOT,cid), _scan_job_assets_sync)
+            return web.json_response(result)
+        except ValueError as exc:
+            raise web.HTTPBadRequest(text=str(exc)) from exc
+
     @routes.get("/api/characters")
     async def api_list_characters(_req: web.Request) -> web.Response:
         chars = await asyncio.to_thread(character_identity.list_character_identities, CHARACTERS_ROOT)
@@ -7035,6 +7144,24 @@ def build_app(state: StudioState) -> web.Application:
         cid = req.match_info["character_id"]
         body = await _read_json_dict(req)
         try:
+            if "heroJobId" in body or "heroFile" in body:
+                from studio_runtime import character_hub
+                project = await asyncio.to_thread(projects.get_project, PROJECTS_ROOT, str(body.get("projectId","")))
+                if not project:
+                    raise ValueError("Choose the character's project")
+                load_identity = lambda key: character_identity.load_character_identity(CHARACTERS_ROOT, key)
+                hub = await asyncio.to_thread(character_hub.collect, project, cid, JOBS_ROOT,
+                                              DIRECTIONAL_KITS_ROOT, load_identity, _scan_job_assets_sync)
+                jid, file = body.get("heroJobId"), body.get("heroFile")
+                if not any(v["job"] == jid and v["file"] == file for v in hub["variants"]):
+                    raise ValueError("Choose a linked variant of this character")
+                hero = _safe_job_file(jid, file)
+                if not hero or not hero.is_file():
+                    raise ValueError("Missing anchor file")
+                old = await asyncio.to_thread(load_identity, cid)
+                rec = await asyncio.to_thread(character_identity.save_character_identity, CHARACTERS_ROOT,
+                                              dict(old, hero_job_id=jid, hero_file=file), hero)
+                return web.json_response({"ok": True, "character": rec})
             rec = await asyncio.to_thread(character_identity.update_character_identity, CHARACTERS_ROOT, cid, body)
             return web.json_response({"ok": True, "character": rec})
         except ValueError as exc:
@@ -9189,6 +9316,8 @@ def build_app(state: StudioState) -> web.Application:
                 AUDIO_KITS_ROOT,
                 PACKS_ROOT,
                 kid,
+                take_id=body.get("take_id") or body.get("takeId"),
+                asset_id=body.get("asset_id") or body.get("assetId"),
                 target_engine=target_engine,
                 include_wav=include_wav,
                 include_ogg=include_ogg,
@@ -10064,6 +10193,23 @@ def build_app(state: StudioState) -> web.Application:
         broadcast_lists: bool = True,
     ) -> tuple[dict[str, Any], dict[str, Any], str]:
         name = str(body.get("name") or "").strip()
+        from studio_runtime import camera
+        try:
+            profile = Path(str(body.get("profile") or "")).stem
+            angle = body.get("camera_angle") or body.get("cameraAngle")
+            if not angle or angle=="auto":
+                if not profile and body.get("sourceJobId",body.get("source_job_id")):
+                    try:
+                        path = _safe_job_dir(body.get("sourceJobId") or body.get("source_job_id")) / "manifest.json"
+                        info = json.loads(path.read_text(encoding="utf8"))
+                        profile = Path(str(info.get("profile") or info.get("defaults",{}).get("profile",""))).stem
+                    except (OSError, ValueError):
+                        pass
+                if profile=="overhead_90_character":
+                    body=dict(body,camera_angle="overhead")
+            camera_lock = camera.resolve({}, body)
+        except ValueError as exc:
+            raise web.HTTPBadRequest(text=str(exc)) from exc
         raw_kid = body.get("kitId") or body.get("kit_id")
         description = str(body.get("description") or "").strip()
         character_id = str(body.get("characterId") or body.get("character_id") or "").strip()
@@ -10093,6 +10239,11 @@ def build_app(state: StudioState) -> web.Application:
         pixel_crisp = bool(body.get("pixelCrisp") if "pixelCrisp" in body else body.get("pixel_crisp", False))
         generate_gpu = bool(body.get("generateGpu") if "generateGpu" in body else body.get("generate_gpu", True))
         tier = str(body.get("tier") or "fast8").strip().lower()
+        from studio_runtime import sprite_keys
+        try:
+            tier = sprite_keys.directional_tier(body)
+        except ValueError as exc:
+            raise web.HTTPBadRequest(text=str(exc)) from exc
         seed = _parse_int_arg(body.get("seed"), 21101, "seed")
 
         project_id = await asyncio.to_thread(
@@ -10115,6 +10266,7 @@ def build_app(state: StudioState) -> web.Application:
                 direction_mode=direction_mode,
                 actions=actions,
                 auto_mirror=auto_mirror,
+                camera_lock=camera_lock or "", symmetric=body.get("symmetric") is True,
                 reuse_hero_for_dir=reuse_hero_for_dir,
                 hero_facing=hero_facing,
                 anim_mode=anim_mode,
@@ -10133,6 +10285,17 @@ def build_app(state: StudioState) -> web.Application:
         except FileExistsError as exc:
             raise web.HTTPConflict(text=str(exc)) from exc
 
+        if body.get("review_before_motion") is True:
+            kit["review_before_motion"] = True
+            await asyncio.to_thread(directional_character.save_directional_kit_raw, DIRECTIONAL_KITS_ROOT, kit)
+        if tier == "pbr20":
+            kit["turnaround_tier"] = tier
+            if anim_mode == "keyframe_sprites":
+                kit["quality_tier"] = "high20"
+            await asyncio.to_thread(directional_character.save_directional_kit_raw, DIRECTIONAL_KITS_ROOT, kit)
+        if camera_lock:
+            kit["camera_lock"] = camera_lock
+            await asyncio.to_thread(directional_character.save_directional_kit_raw, DIRECTIONAL_KITS_ROOT, kit)
         if project_id:
             await asyncio.to_thread(projects.attach_directional_kit_to_project, PROJECTS_ROOT, project_id, kit["id"])
 
@@ -10295,9 +10458,18 @@ def build_app(state: StudioState) -> web.Application:
         if not direction or direction not in allowed_dirs:
             raise web.HTTPBadRequest(text=f"Invalid direction {direction!r}; allowed: {allowed_dirs}")
 
+        resume = str(body.get("resumeDigest") or "")
+        if resume and (kit.get("status") != "turnaround_review" or
+                       resume != kit.get("turnaround_review", {}).get("digest")):
+            raise web.HTTPConflict(text="Review the current turnaround before starting motion.")
         seed = _parse_int_arg(body.get("seed"), 21701, "seed")
         tier = str(body.get("tier") or "fast8").strip().lower()
         anim_mode = str(body.get("animMode") or body.get("anim_mode") or kit.get("anim_mode") or "fast_procedural").strip().lower()
+        from studio_runtime import sprite_keys
+        try:
+            tier = sprite_keys.directional_tier(body, kit)
+        except ValueError as exc:
+            raise web.HTTPBadRequest(text=str(exc)) from exc
         if anim_mode not in directional_character.ALLOWED_ANIM_MODES:
             raise web.HTTPBadRequest(text=f"Unsupported anim_mode {anim_mode!r}; no procedural fallback is permitted")
         ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
@@ -10316,7 +10488,8 @@ def build_app(state: StudioState) -> web.Application:
             summary_path=summary_path,
             extra_args=[
                 kid,
-                "--only-directions", direction,
+                *(["--stage-only", "b", "--resume-digest", resume] if resume
+                  else ["--only-directions", direction]),
                 "--seed", str(seed),
                 "--tier", tier if tier in {"fast8", "pbr20"} else "fast8",
                 "--anim-mode", anim_mode,
@@ -10382,6 +10555,7 @@ def build_app(state: StudioState) -> web.Application:
                 saturation_scale=saturation_scale,
                 lightness_delta=lightness_delta,
                 color_map=color_map,
+                garment_only=body.get("garmentOnly"),
                 tolerance=tolerance,
                 preserve_dark_outlines=preserve_dark_outlines,
                 outline_luma_max=outline_luma_max,
@@ -10983,6 +11157,16 @@ def build_app(state: StudioState) -> web.Application:
                 "Content-Disposition": 'attachment; filename="game_asset_studio_sync_godot4.zip"',
             },
         )
+
+    @routes.post("/api/packs/retarget")
+    async def api_retarget(req: web.Request) -> web.Response:
+        from studio_runtime.godot_retarget import run_staged
+        body = await _read_json_dict(req)
+        try:
+            result = await asyncio.to_thread(run_staged, OUTPUT_ROOT, JOBS_ROOT, PACKS_ROOT, body)
+        except (OSError, ValueError) as exc:
+            raise web.HTTPBadRequest(text=str(exc)) from exc
+        return web.json_response(result)
 
     @routes.post("/api/packs/validate")
     async def api_validate_pack(req: web.Request) -> web.Response:

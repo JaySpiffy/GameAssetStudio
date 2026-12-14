@@ -2,7 +2,7 @@
 
 Zero-dependency standard **Model Context Protocol (MCP)** stdio server bridging coding agents (Google Antigravity, OpenAI Codex, Claude Code, Cursor) to the local Spiffy Asset Studio (formerly Game Asset Studio) backend (`http://127.0.0.1:8190`).
 
-## Community 1.3.1 profiles
+## Community 1.3.2 profiles
 
 Full mode remains the default with 127 tools. Slim saves context but adds a discovery step for less common tools. Use `python studio_mcp/server.py --profile slim`
 or `GAME_ASSET_STUDIO_MCP_PROFILE=slim` for 22 initially advertised tools.
@@ -153,6 +153,10 @@ with that container name. For slim mode append `"--profile", "slim"` after the s
 Choose Keyframe Sprite Mode in Animation Studio or Directional Character for a short, discrete clip. Use a transparent full-body anchor. Set the body to humanoid, quadruped or multi-legged walker. Inspect every pose for direction, limb count, silhouette and ground contact. Neither engine guarantees a usable take.
 
 - For `animate_sprite`, use `animation_mode="keyframe_sprites"`, `key_action="tap"`, `target_frames=4`, `cell_size=512` and the source job and file. Four poses share one 2×2 Qwen edit. Five or six use consecutive edits with the anchor and preceding pose. This requires Qwen Image Edit 2511, its depth control patch and BiRefNet.
+- Choose `idle`, `walk`, `run`, `jump`, `land`, `crouch`, `dash`, `punch`, `kick`, `slash`, `thrust`, `cast`, `block`, `interact` or `death`. Older requests still accept `walk_cycle`, `attack`, `strike`, `ko`, `tap`, `ram` and `hurt`. Death holds its last frame.
+- Use `quality_tier="high20"` and set `facing="e"` or `"w"` to match a lateral anchor. Stationary moves register the rear boot to frame zero where the cell allows. Check the placement flags, helmet clearance and facing before approving.
+- To specify custom poses, pass `pose_beats=["ready","lean forward","turn handle","release","recover"]` with `key_action="interact"`. Each of the 4–6 strings describes one pose. Omit `target_frames` or match the list length. The Hub and Animation Studio accept one line per pose.
+- Hub video spans use the displayed frame numbers, starting at 1. MCP and API requests count from 0. Both ends are included. Use `prompt` to describe a correction and leave a good frame on either side of a video repair.
 - For directional generation set `anim_mode="keyframe_sprites"` and request four or six frames. For fluid video with a returning pose use `motion_control="fun_control"`. A distinct end image needs endpoint conditioning instead.
 - To change one key pose, use `animate_sprite` with `operation="reroll"`, `source_job_id`, `source_file="clip_sheet.png"`, the same `project_id`, `start_frame=1` and a new seed. This edits the second cell in a new job. Keep the original anchor available.
 - For a video span, inspect the two neighbours first. Use `operation="span"`, `start_frame=2`, `end_frame=4` to replace cells 2 through 4 between 1 and 5. MCP indices start at zero. UI labels start at one. Only loops can wrap to the opposite neighbour. Source files stay intact. Review the new take before export.

@@ -1,4 +1,30 @@
-# Community 1.3.1 Beta
+# Spiffy Asset Studio Community changelog
+
+## Changes in 1.3.2 Beta
+
+### GPU selection
+
+- The Windows Setup Wizard detects NVIDIA cards and recommends a mode and image pack for the selected GPU. Auto chooses the compatible card with the most VRAM. Ties go to higher compute capability, then lower NVIDIA index.
+- Choose a card with the wizard’s NVIDIA GPU selector, use `-Gpu` in PowerShell, or set `STUDIO_CUDA_DEVICE` in the Compose `.env` file to `auto`, a device index or a full GPU UUID.
+- ComfyUI, Studio and audio use one selected card. The GPU display, cutout memory checks and model compatibility checks follow that card even when WSL2 lists multiple devices.
+
+### Characters and animation
+
+- Character Hub brings anchors, outfit variants, portraits, directional review, clip playback, repairs and engine exports together. Regenerate a single view before committing to a full animation set.
+- Keyframe Sprite Mode now has 15 actions and accepts four to six custom pose descriptions. High Detail keyframes use 20 steps without the Lightning adapter. Stationary moves register against the rear foot where the sprite fits. The death action holds the final pose by default.
+- Overhead turnarounds rotate an approved anchor and adjust its lighting. Opposite side views can use a mirrored reference. Full-body portrait references are cropped to the head and shoulders. Choose **Already a bust** to keep a prepared crop.
+
+### Camera, export and review
+
+- Choose a per-asset camera for classic RPG, side-view, isometric and overhead assets. Round props keep their shape cues.
+- Preview Godot sheet, tile and nine-patch layout mappings with a dry run. Write retargeted assets to a separate folder.
+- Saved Workbench lighting maps follow the matching diffuse revision into engine packs. Pending review and disputed source receipts can hold a pack back from release even when it loads in the engine.
+
+### Known beta limits
+
+- For flat-front buildings or furniture, start with **40° Classic RPG** (`topdown_34_prop_sprite`). Both 55° shophouse tests still produced a corner view. Use **55° Top-Down** (`topdown_prop_sprite`) when seeing more of the top matters.
+- A strike may reverse during recovery, and a wide pose can move the planted foot. Inspect frames flagged `reversed_strike` and use **Single-Frame Reroll** in Character Hub. Check facing and foot contact again after repair.
+- Multi-GPU selection passed simulated dual-card tests and a single-card hardware check. Physical dual-card confirmation is still pending in [Issue 2](https://github.com/JaySpiffy/GameAssetStudio/issues/2). Studio uses one card at a time.
 
 Wan 2.2 remains the default. MiniMax H3 is experimental and opt-in. Read the [MiniMax H3 Community License and Acceptable Use Policy (Exhibit A)](https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE). Users in the UK, EU, US and South Korea need their own authorisation from MiniMax.
 

@@ -564,7 +564,7 @@ def synthesize_procedural_sfx(
 ) -> np.ndarray:
     """Deterministic multi-layer game SFX synthesizer (offline/zero-GPU fallback & test generator)."""
     sr = max(8000, int(sample_rate))
-    dur = max(0.15, min(30.0, float(duration_s)))
+    dur = max(0.1, min(30.0, float(duration_s)))
     n = int(round(sr * dur))
     t = np.arange(n, dtype=np.float32) / float(sr)
     rng = np.random.default_rng(int(seed) & 0xFFFFFFFF)
@@ -574,7 +574,15 @@ def synthesize_procedural_sfx(
     detune = 1.0 + float(rng.uniform(-0.12, 0.14))
     noise = rng.normal(0.0, 1.0, size=n).astype(np.float32)
 
-    if re.search(r"laser|zap|beam|plasma|sci.?fi|blaster", text):
+    if re.search(r"blip|dialog|text tick|typewriter|ui click", text):
+        env = (1 - np.exp(-t * 1100)) * np.exp(-t * 65)
+        sig = (np.sin(2 * math.pi * detune * (880*t + 920*t*t)) + .08*noise) * env
+    elif re.search(r"footstep|footfall|shoe|boot step", text):
+        heel = np.exp(-35*t)
+        toe = np.exp(-56*np.maximum(0, t-.045)) * (t >= .045)
+        grit = np.convolve(noise, np.ones(7)/7, mode="same")
+        sig = grit*(heel+.65*toe) + .4*np.sin(2*math.pi*104*detune*t)*heel
+    elif re.search(r"laser|zap|beam|plasma|sci.?fi|blaster", text):
         f0, f1 = 1350.0 * detune, 140.0 * detune
         freq = f1 + (f0 - f1) * np.exp(-t * 9.0)
         phase = 2.0 * math.pi * np.cumsum(freq) / float(sr)

@@ -368,7 +368,7 @@ def test_22_stub_execution_policy():
 
 
 def test_23_beta():
-    assert 'RELEASE_VERSION = "1.3.1"' in read("studio_runtime/runtime_diagnostics.py")
+    assert 'RELEASE_VERSION = "1.3.2"' in read("studio_runtime/runtime_diagnostics.py")
     assert '<option value="ltx_video">' not in read("studio_ui/index.html")
 
 

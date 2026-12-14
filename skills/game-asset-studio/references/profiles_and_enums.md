@@ -1,5 +1,14 @@
 # Spiffy Asset Studio Reference: Profiles, Enums & Parameters
 
+## Production sequence
+
+Generate 2–4 candidate seeds for key anchors within the user's budget. Use 768 × 768 px at 20 steps with `tier="pbr20"`, `pixel_art_grid=0` and profile `noLightning=true`. Compare silhouettes at target size. Choose one anchor and inspect all views before spending time on motion. Fix drift with `regenerate_direction(kit_id=..., direction="n", tier="pbr20")`. Check the repaired sheet before resuming.
+
+Choose `keyframe_sprites` for four to six discrete poses. Repair one cell via `animate_sprite(operation="reroll", source_job_id=..., source_file="clip_sheet.png", start_frame=2, seed=..., project_id=...)`. Inspect the third pose and both neighbours. Check the loop at speed. For fluid animation use High Detail 2D (`high20`, 640 px, 20 steps, `cell_size=512`, 12 frames, grid off).
+
+Fast Preview, `fast8`, `lightning8` and `fast_procedural` are draft or layout-blocking options only. At 512 × 512 with `pixel_art_grid=32` or 48 a small prop can become a three-plane isometric diorama. For a 16–64 px slot generate a clean isolated 768 px master and downsample once at export or retarget time. Inspect the result at 1×.
+
+
 ## 1. Style Bible Enums (`update_project_style_guide`)
 
 Source: `studio_runtime/style_guide.py`
@@ -26,7 +35,12 @@ Source: `studio_runtime/style_guide.py`
 | `topdown_rpg_sprite.json` | — | 768×768 | 256 | `birefnet` | 0 | Balanced 3/4 top-down RPG unit/character |
 | `isometric_rpg_sprite.json` | — | 768×768 | 256 | `birefnet` | 0 | Fixed 45° orthographic isometric unit/prop |
 | `hd2d_monster_sprite.json` | — | 768×768 | 384 | `birefnet` | 0 | High-detail 2.5D dark-fantasy HD-2D battle sprite |
-| `generic_2d_rpg.json` | — | 768×768 | 512 | `birefnet` | 0 | Character portrait / dialogue card / key art |
+| `topdown_34_prop_sprite.json` | `world_prop` | 768×768 | 256 | `birefnet` | 0 | Classic RPG furniture at 35–45 degrees. Default 40 degrees. One freestanding prop, straight horizontal baseline |
+| `sideview_prop_sprite.json` | `world_prop` | 768×768 | 256 | `birefnet` | 0 | Single freestanding 2D game environment prop in side view with a horizontal floor line |
+| `isometric_prop_sprite.json` | `world_prop` | 768×768 | 256 | `birefnet` | 0 | Single isometric prop with selectable orientation and no ground tile |
+| `overhead_90_character.json` | `character` | 768×768 | 512 | `birefnet` | 0 | Complete overhead character, unit or vehicle with readable crown and unambiguous facing |
+| `character_portrait.json` | `portrait` | 768×768 | 512 | `birefnet` | 0 | Single anchor-linked dialogue bust, preserving face, age, hair and costume |
+| `generic_2d_rpg.json` | — | 768×768 | 512 | `birefnet` | 0 | Full-body character sprite. Use character_portrait for dialogue. |
 | `custom_ui_icon.json` | — | 768×768 | 256 | `birefnet` | 0 | Genre-neutral UI item icon |
 | `dark_fantasy_ui_icon.json` | — | 768×768 | 256 | `birefnet` | 0 | Painterly dark-fantasy UI icon |
 | `scifi_ui_icon.json` | — | 768×768 | 256 | `birefnet` | 0 | High-contrast sci-fi tactical hardware/module icon |
@@ -59,7 +73,7 @@ Source: `studio_runtime/style_guide.py`
 - **Sampling & pixel args:** `fps` (`4..30`), `target_frames` (`4..48`, dynamic `4k+1` Wan raw frames `17..49`; adaptive sheet `cols`: `4` for `<=16`f, `6` for `17..36`f, `8` for `37..48`f), `cell_size` (`64..512`, raised in Slice 57 for HD sprites), `easy_cache` (`0.0..0.5`), `pixel_art_grid` (`0..256`), `pixel_colors` (`8..256`), `loop_mode` (`"auto"` | `"pingpong"` | `"forward_loop"`), `quality_tier` (`"lightning4"` | `"pixel_high"` [`512x512`, `16` steps, `cfg=3.5`] | `"high20"`), `motion_control` (`"auto"` [default — engages Two-Phase Wan 2.2 Fun-Control 14B + thick OpenPose on humanoids while skipping bipedal skeletons on quadrupeds; returns `400` if `"fun_control"`/`"vace"` is explicitly requested without installed weights], `"fun_control"`, `"vace"`, `"none"`), `custom_pose_joints`, `custom_pose_keyframes` (`1..6` `[{t, joints}]`), `wan_quant` (`"auto"` | `"nvfp4"` | `"fp8"`), `sage_attention` (`"auto"` | `"sdpa"` | `"cuda_fp16"` | `"triton"`), `compile_backend`, `canonical_scale` (`bool`). Note: Studio now defaults to serial cutouts (`--no-async-cutout`) after GPU phases so BiRefNet never competes with Wan/Qwen VRAM.
 - **Multi-keyframe FLF2V chaining:** Pass `keyframes` (`1..6` ordered `{job_id?, file, prompt?}` poses) to chain sequential Wan 2.2 FLF2V segments (`source -> k0 -> k1 -> ...`) stitched seamlessly into `20..48`f combo/super sprite sheets without 16 GB VRAM OOM; set `return_to_start` (`bool`, defaults `true` on `attack`/`hurt`, `false` on `death`/`transition_one_way`) to control recovery back to `source_file`.
 - **Per-item batch overrides (`batch_animate_sprites.items`):** Each item may specify its own `target_frames`, `fps`, `loop_mode`, `keyframes`, `return_to_start`, `motion_control`, `end_job_id`, and `end_file` so a full moveset with mixed `6–48`f budgets runs in one batched GPU job.
-- **Best practice (Slice 50–53):** Use `batch_animate_sprites` with `quality_tier="pixel_high"` + `wan_quant="nvfp4"` + `motion_control="auto"` so Wan 2.2 UNETs stay VRAM-resident with SageAttention 2.2 across all clips.
+- Use `quality_tier="high20"` for production fluid clips. For directional sheets use `anim_mode="keyframe_sprites"`. Explicitly set the mode and quality fields even if a tool defaults to preview settings.
 
 ### `export_pack` & `export_character_pack` (Slice 49 Godot 4 QoL)
 - **Trimmed bin-packed atlases:** `trim_atlas` (`bool`, default `false`) trims transparent margins and MaxRects-BSSF bin-packs sprite sheets (`50–65%` VRAM reduction), automatically emitting Godot 4 `AtlasTexture` `margin = Rect2(...)` + `filter_clip = true` and Aseprite `"trimmed": true`. Optional `power_of_two` (`bool`) and `pixel_crisp` (`bool`, auto-detected from profile if omitted).
@@ -71,7 +85,7 @@ Source: `studio_runtime/style_guide.py`
 - `get_job_contact_sheet(job_id, max_items=16, thumb_size=192, include_image=true)`: Build & return a labeled checkerboard contact sheet (`png` image block + metadata).
 - `save_profile(profile_name, ...)`: Create or overwrite reusable custom `<slug>.json` style profiles.
 - `reroll_world_component(kit_id, comp_id, seed=..., tier="pbr20")`: Regenerate a single tile, backdrop, or prop in an existing World Kit.
-- `regenerate_direction(kit_id, direction, seed=..., tier="fast8")`: Regenerate one facing wedge in a Directional Character kit.
+- `regenerate_direction(kit_id, direction, seed=..., tier="pbr20")`: Regenerate one facing wedge in a Directional Character kit.
 - `pin_project_style_reference(project_id, job_id=..., filename=..., role="style")`: Pin an existing Studio asset directly to the Project Style Bible.
 - `batch_generate_vfx_kits(kits=[...], project_id=..., tier=...)`: Batch multiple VFX hero stills in one Qwen pass.
 
@@ -98,3 +112,50 @@ Source: `studio_runtime/style_guide.py`
 - **Headless Tests:** `godot --headless --path <GAME_DIR> --script res://tests/<test_script>.gd`
 - **Live OpenGL 3 Screenshots (`1280×720`):** `godot --rendering-driver opengl3 --path <GAME_DIR> ...`
 - **Windows `.exe` Export:** `godot --headless --path <GAME_DIR> --export-release "Windows Desktop" _exports/<GameName>.exe`
+
+## Camera and dialogue portraits
+
+Use generate_stills with camera_angle auto, side, rpg_35, rpg_40, rpg_45, rpg_55, isometric, overhead or portrait.
+An explicit angle takes priority over the profile lock, then project camera, then defaults.
+Set camera_orientation to a compass direction such as south-east. UI icons and portraits keep the palette without world staging.
+For character_portrait use ref_job_id and ref_file for the anchor. Use portrait_mode bust or strip.
+`portrait_reference="auto"` frames the head, hat and shoulders of an upright transparent full figure before editing. Choose `"bust"` to keep a pre-framed reference intact or `"full_body"` to force the crop. The original PNG stays unchanged. Check framing and colours across all four expressions.
+A strip requires one brief and an anchor. The four 100 × 148 cells are neutral, blink, speaking, and blink while speaking.
+Eye position is estimated from the bust unless portrait_eye_rows supplies four source pixel rows. Review likeness and expression manually.
+
+If turnaround_review holds a kit, use regenerate_direction to replace a single view.
+Only after a person reviews all views, pass resume_digest from the reviewed turnaround with the kit and direction to start motion.
+
+## Fit Studio textures to an existing Godot 4 layout
+
+Work on a copy. Run this from the Studio root with a folder of exported PNGs and a new report folder.
+
+```sh
+python -m studio_runtime.godot_retarget --project game-copy --source pack --layout layout.json --out check --dry-run
+```
+
+Start with just `resources` and an empty `targets` array to inspect declarative scene and resource metadata. The reader never runs project code. For example, a three-cell strip could use this layout.
+
+```json
+{
+  "resources": ["unit.tscn"],
+  "targets": [
+    {"kind":"sheet", "path":"unit.png", "grid":[3,1], "cell":[64,64], "sole_y":54,
+     "entries":[
+       {"state":"walk_e", "source":"walk.png", "source_grid":[4,2], "frames":[0], "targets":[0]},
+       {"state":"walk_w", "source":"walk.png", "source_grid":[4,2], "frames":[0], "targets":[1], "mirror":true},
+       {"state":"hurt", "targets":[2]}
+     ]}
+  ]
+}
+```
+
+Read mapping.md and mapping.json. Remove --dry-run and choose a different new output folder to write textures and previews. Review the results before copying the contents of textures/ into a disposable project. The tool leaves scenes, animations, shaders, collisions and import settings alone. Frame indices are zero-based, in row order. Paths use forward slashes.
+
+* **sheet** uses the first source cell's alpha bottom edge for the whole clip. Set source_sole_y, scale and offset [x,y] per entry to register clips against a shared pose. A sole of 54 means the last painted row is 53. Use required for additional slots, hold for deliberate repeats and omit source for labelled missing poses. Reuse a previous sheet path as body for a synchronized outfit. If the game mirrors at runtime, keep the original direction.
+* **overlay** takes body, layers and source. It fits a static item into existing nonempty sockets stacked vertically in body-grid order. Set auto_rotate to true to align long axes. The mirror and invert arrays list body frame indices. Check grips manually.
+* **atlas** accepts source_id with a matching TileSet in resources. Each regions entry takes coord [column,row] or rect [x,y,width,height], source, optional crop, mode (fill, contain or tile) and preserve_alpha (default true). Use explicit rectangles for multi-cell artwork.
+* **patch** takes source and a bound NinePatchRect or StyleBoxTexture. Specify node if ambiguous. Otherwise provide margins [left,top,right,bottom], region and draw_center manually. Use preview [width,height], bar_rect, fill_region, text_color and background to check the frame. Use regions to replace additional atlas areas. Set progress to false for plain panels. Contrast is a sampled estimate. Review actual text in the game.
+* **light** takes path, normal_path, emissive_path, grid, cell, source, normal, emissive, source_grid and frames. All three strips use the same mapping. Optional effect takes source, source_grid, frames and rect for a synchronized diffuse and emissive overlay. Existing light nodes and playback tracks must already be wired. The report flags frame keys at or beyond a loop boundary without rewriting the animation.
+
+For MCP export_pack, put the layout in godot_layout with target_id, source_kind (job or pack) and dry_run (defaults to true). Stage target PNGs and text resources under output/retarget_inputs/<target_id>/ and use job_id for the source folder ID under output/studio_jobs/ or output/packs/. The equivalent POST /api/packs/retarget takes job_id, layout and dry_run. Results go into a fresh output/retargeted/ directory. This option processes existing files only and returns a mapping report instead of exporting another ZIP.

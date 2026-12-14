@@ -982,6 +982,11 @@ def run_world_kit_qa(kit_dir: Path, kit: dict[str, Any]) -> dict[str, Any]:
 
         kind = comp.get("kind")
         if kind == "tile":
+            from studio_runtime.asset_qa import tile_repeat
+            comp["tile_repeat"] = tile_repeat(rgba)
+            if comp["tile_repeat"]["flagged"]:
+                flags.append("tile_repeat_banding")
+                score -= 12
             lr_diff = float(np.abs(arr[:, 0, :3] - arr[:, -1, :3]).mean())
             tb_diff = float(np.abs(arr[0, :, :3] - arr[-1, :, :3]).mean())
             seam_delta = round(max(lr_diff, tb_diff), 2)

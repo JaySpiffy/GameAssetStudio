@@ -12,7 +12,7 @@ import zlib
 
 import aiohttp
 
-RELEASE_VERSION = "1.3.1"
+RELEASE_VERSION = "1.3.2"
 ROOT = Path(__file__).resolve().parents[1]
 
 

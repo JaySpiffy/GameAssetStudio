@@ -1057,7 +1057,7 @@ def export_world_kit_pack(
                 "height": c["height"],
                 "seam_delta": c.get("seam_delta"),
                 "qa_score": c.get("qa_score"),
-                "review_state": c["review_state"],
+                **model_ledger.review_evidence(c),
             }
             for c in comps
             if c["id"] in exported_rel_map

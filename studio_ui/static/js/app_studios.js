@@ -1637,6 +1637,26 @@ function renderDirCharEditor() {
     ? "QA runs automatically once generation completes."
     : `QA Grade ${qa.grade || "?"} (${qa.avg_score}/100) · ${qa.body_archetype || "humanoid"} · ${qa.directions_checked ?? "?"} dirs · ${qa.clips_checked ?? "?"} clips · Scale: ${qa.height_ratio_spread ?? "?"} · Color drift: ${qa.max_color_drift ?? "?"}${angTxt}${weakCnt}${flagTxt}`;
 
+  if (kit.status === "turnaround_review" && kit.turnaround_review?.hold) {
+    const review = kit.turnaround_review;
+    qaEl.textContent = "Motion paused. Review each facing and reroll any incorrect view. " +
+      Object.entries(review.flags).map(([d, reasons]) => d + " · " + reasons.join(", ")).join(" / ");
+    const resume = document.createElement("button");
+    resume.className = "btn btn-sm";
+    resume.textContent = "I reviewed these views · Generate motion";
+    resume.onclick = async () => {
+      resume.disabled = true;
+      try {
+        const r = await fetch("/api/directional_characters/" + encodeURIComponent(kit.id) + "/regenerate_direction", {
+          method:"POST", headers:{"Content-Type":"application/json"},
+          body:JSON.stringify({direction:kit.directions_list[0], resumeDigest:review.digest})
+        });
+        if (!r.ok) throw new Error(await r.text());
+        showToast("Motion queued", "ok");
+      } catch (err) { resume.disabled = false; showToast(String(err), "err"); }
+    };
+    qaEl.append(resume);
+  }
   const concerns = Object.entries(qa.clip_metrics || {}).flatMap(([clip, metrics]) =>
     (metrics.animation_qa?.visual_review?.findings || []).map(f => clip + " [" + f.frame + "] " + f.reason));
   if (concerns.length) qaEl.textContent += " / Review frames (zero-based) / " + concerns.join(" / ");
@@ -1777,6 +1797,7 @@ document.getElementById("dirCharGenerateBtn").onclick = async () => {
     characterId: document.getElementById("dirCharIdentitySel").value || "",
     sourceJobId: srcJobId || "",
     sourceFile: srcFile || "",
+    camera_angle: document.getElementById("dirCameraAngle").value,
     directionMode: document.getElementById("dirCharModeSel").value,
     actions: acts,
     animMode: document.getElementById("dirCharAnimModeSel").value,
@@ -3414,6 +3435,7 @@ document.getElementById("dcSubmitBtn")?.addEventListener("click", async () => {
         hueShiftDeg: Number(document.getElementById("dcHueShift")?.value ?? 45),
         saturationScale: Number(document.getElementById("dcSatScale")?.value ?? 1.0),
         lightnessDelta: Number(document.getElementById("dcLightDelta")?.value ?? 0.0),
+        garmentOnly: document.getElementById("dcGarmentOnly")?.checked ?? true,
         preserveDarkOutlines: document.getElementById("dcPreserveOutlines")?.checked ?? true,
         projectId: proj ? proj.id : "",
       }),

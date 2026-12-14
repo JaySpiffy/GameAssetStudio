@@ -9,6 +9,17 @@ from urllib.parse import unquote
 from studio_runtime import model_integrity
 
 _active = ContextVar("model_ledger", default=None)
+_sampling = ContextVar("sampling", default=None)
+
+
+def sampler(graph):
+    steps = [node["inputs"]["steps"] for node in graph.values()
+             if node.get("class_type") == "KSampler"]
+    adapters = sorted({node["inputs"]["lora_name"] for node in graph.values()
+                       if node.get("inputs", {}).get("lora_name")})
+    return dict(steps=steps[0] if len(steps)==1 else steps, adapters=adapters)
+
+
 _FOLDERS = {
     "unet_name": ("diffusion_models", "unet"), "ckpt_name": ("checkpoints",),
     "clip_name": ("text_encoders", "clip"), "vae_name": ("vae",),
@@ -23,9 +34,11 @@ _PINS = {unquote(url.split("/")[-1]): (url, *values)
 @contextmanager
 def collecting():
     token = _active.set({})
+    samples = _sampling.set({})
     try:
         yield
     finally:
+        _sampling.reset(samples)
         _active.reset(token)
 
 
@@ -37,6 +50,8 @@ def capture(history, prompt_id):
     graph = prompt[2]
     if not isinstance(graph, dict):
         return
+    if _sampling.get() is not None:
+        _sampling.get()[str(prompt_id)] = dict(prompt_id=str(prompt_id), **sampler(graph))
     pending = list(history.get("outputs") or {})
     seen = set()
     while pending:
@@ -88,11 +103,14 @@ def describe(root, slot, relative, ids):
     url, rev, expected = _PINS.get(name, (None, None, None))
     digest = None
     observations = []
+    physical = {}
     for folder in _FOLDERS.get(slot, ()):
         try:
             file = (root / folder / relative).resolve()
             if file.is_relative_to(root.resolve()) and file.is_file():
                 identity = _stat(file)
+                physical = dict(relative_file=file.relative_to(root.resolve()).as_posix(),
+                                size_bytes=identity[0], mtime_ns=identity[1])
                 digest = _hash(file, identity)
                 if not digest or (expected and digest != expected):
                     # A second read is diagnostic only. Never upgrade a conflicting receipt.
@@ -109,7 +127,7 @@ def describe(root, slot, relative, ids):
     if observations and not digest:
         status = "unstable"
     licence = _declared_license(name) if status not in ("mismatch", "unstable") else None
-    return {**({"observed_sha256": observations} if observations else {}), "file": name, "loader_input": slot, "prompt_ids": sorted(ids),
+    return {**physical, **({"observed_sha256": observations} if observations else {}), "file": name, "loader_input": slot, "prompt_ids": sorted(ids),
             "sha256": digest, "verification": status, "catalog_sha256": expected,
             "catalog_revision": rev, "catalog_url": url.replace("/main/", f"/{rev}/") if url else None,
             "license_scope": "model family" if licence else None,
@@ -121,6 +139,7 @@ def report(root, cutout_provider=None):
     if cutout_provider:
         records["onnx", "BiRefNet-general-epoch_244.onnx"] = set()
     return {"scope": "batch", "source": "completed graph ancestors and cutout provider",
+            "sampling": list((_sampling.get() or {}).values()),
             "hash_source": "local model files at summary time, not a remote worker attestation",
             "models": [describe(root, slot, path, ids) for (slot, path), ids in sorted(records.items())]}
 
@@ -157,6 +176,55 @@ def with_edits(job, asset_id, ledger, target_type=None):
                           operation_id=v.get("operation_id"), version=v.get("version_id"), snapshot_sha256=v.get("sha256"),
                           **{k:details[k] for k in fields if k in details}))
     return dict(ledger, lineage=chain)
+
+
+def import_cells(root,project,images,sources,order):
+    """Verify links on raw pixels before cleanup, keeping provenance in playback order."""
+    from hashlib import sha256
+    from PIL import Image
+    from studio_runtime import refinement
+    if sources is None:
+        sources = [None]*len(images)
+    if not isinstance(sources,list) or len(images)!=len(sources):
+        raise ValueError("cell_sources needs one Studio parent or null per input cell")
+    models, rows, missing = [], [], []
+    for i in order if order is not None else range(len(images)):
+        image,src=images[i],sources[i]
+        pixel_hash=refinement._hash_rgba_image(image)
+        row=dict(cell=len(rows),input_index=i,rgba_sha256=pixel_hash)
+        rows.append(row)
+        if src is None:
+            row.update(status="unverified_external",human_review_required=True)
+            missing.append(i)
+            continue
+        if not isinstance(src,dict):
+            raise ValueError("Invalid cell source")
+        job_id,file=src.get("job_id"),src.get("file")
+        if not all(isinstance(s,str) and s and Path(s).name==s for s in (job_id,file)):
+            raise ValueError("Invalid Studio parent")
+        job=(root/job_id).resolve()
+        path=(job/file).resolve()
+        if job.parent!=root.resolve() or path.parent!=job or not file.lower().endswith(".png"):
+            raise ValueError("Invalid Studio source path")
+        manifest=json.loads((job/"manifest.json").read_text(encoding="utf-8-sig"))
+        if (manifest.get("projectId") or manifest.get("project_id") or "") != (project or ""):
+            raise ValueError("Choose a parent in the same project")
+        asset,_=refinement._find_job_still_file(job,file)
+        if src.get("asset_id") and src["asset_id"]!=asset:
+            raise ValueError("Parent asset and file disagree")
+        with Image.open(path) as original:
+            if image.size!=original.size or refinement._hash_rgba_image(original)!=pixel_hash:
+                raise ValueError("Imported cell does not match its Studio parent")
+        parent=with_edits(job,asset,for_export(job))
+        if not parent.get("models") or parent.get("history_incomplete") or parent.get("missing_receipts"):
+            missing.append(i)
+        row.update(job_id=job_id, asset_id=asset, file=file, status="linked",
+                   sha256=sha256(path.read_bytes()).hexdigest(), model_ledger=parent, **job_review(job,asset))
+        for model in parent.get("models",[]):
+            if model not in models:
+                models.append(model)
+    return dict(scope="sheet_import",cell_sources=rows,models=models,missing_receipts=missing,
+                lineage=[dict(action="import_cells",count=len(rows))])
 
 
 def duplicate_parent(job, project_id, filename, image, output, options):
@@ -206,6 +274,21 @@ def record_anchor(folder, job, file):
     path.write_text(json.dumps(receipt, indent=2), encoding="utf-8")
 
 
+def _seal(record):
+    from hashlib import sha256
+    return sha256(json.dumps(record, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def freeze_parent(src, jobs_root, folder):
+    """Freeze input bytes and all earlier receipts. Never resolve a mutable parent on export."""
+    hashes = {p.relative_to(folder).as_posix(): model_integrity.hash_file(p)
+              for p in sorted((folder / "assets").rglob("*.png"))
+              if p.is_file() and p.resolve().is_relative_to(folder.resolve())}
+    data = dict(kit_id=src["id"], source_hashes=hashes,
+                ledger=directional(src, jobs_root, folder))
+    return dict(data, receipt_sha256=_seal(data))
+
+
 def directional(kit, jobs_root, kit_dir=None):
     """Retain all stage receipts, including the earlier generation when one view is replaced."""
     from studio_runtime import refinement
@@ -213,6 +296,26 @@ def directional(kit, jobs_root, kit_dir=None):
     source = kit.get("source_job_id")
     filename = kit.get("source_file")
     chain, models, missing, producers = [], [], [], {}
+    ancestors = []
+    if kit.get("cloned_from"):
+        snap = dict(kit.get("parent_receipt") or {})
+        seal = snap.pop("receipt_sha256", None)
+        if not (snap.get("kit_id") == kit["cloned_from"] and seal == _seal(snap)
+                and snap.get("source_hashes") and isinstance(snap.get("ledger"), dict)):
+            missing.append("missing or changed clone receipt")
+        else:
+            parent = snap["ledger"]
+            ancestors = list(parent.get("source_jobs", []))
+            models.extend(parent.get("models", []))
+            missing.extend(parent.get("missing_receipts", []))
+            if not models or parent.get("history_incomplete"):
+                missing.append("incomplete clone source")
+            chain.extend(parent.get("lineage", []))
+            producers.update(parent.get("component_jobs", {}))
+            chain.append(dict(stage="clone", parent_kit=snap["kit_id"], source_hashes=snap["source_hashes"],
+                              receipt_sha256=seal, edits=kit.get("clone_params", {})))
+        # The parent includes the original still. Re-reading it could rewrite history.
+        source = None
     jobs = list(dict.fromkeys(filter(None, [source, *(kit.get("generation_jobs") or [])])))
     for job in jobs:
         folder = (root / job).resolve()
@@ -239,6 +342,17 @@ def directional(kit, jobs_root, kit_dir=None):
                 chain.append(dict(stage="conditioning", generation_job=job, **receipt))
             except (ValueError, KeyError, OSError, TypeError, AttributeError):
                 missing.append(job+"/anchor")
+        operation = folder/"view_operation.json"
+        if job != source and operation.is_file():
+            try:
+                details = json.loads(operation.read_text(encoding="utf8"))
+                kind = details["operation"]
+                if not details["directions"] or not details["anchor_sha256"]:
+                    raise ValueError("Incomplete view receipt")
+                chain.append(dict(stage=kind,job_id=job,**details))
+                found = kind in ("planar_overhead_relight","pure_mirror") and anchor.is_file()
+            except (ValueError, OSError, KeyError, TypeError):
+                missing.append(job+"/view_operation")
         for phase in phases:
             try:
                 data = json.loads((folder/(phase+".json")).read_text(encoding="utf-8-sig"))
@@ -282,8 +396,54 @@ def directional(kit, jobs_root, kit_dir=None):
                 if history.get("lineage"):
                     chain.append(dict(stage=target, asset_id=name, edits=history["lineage"]))
     return dict(scope="directional_character", source="anchor, turnaround and clip batches",
-                parent_id=source, source_file=filename, source_jobs=jobs, lineage=chain,
+                parent_id=kit.get("cloned_from") or source, source_file=filename,
+                source_jobs=list(dict.fromkeys(ancestors + jobs)), lineage=chain,
                 component_jobs=producers, models=models, missing_receipts=missing)
+
+
+def review_evidence(source):
+    """An approval applies to this revision only. Keep earlier holds and QA diagnostics."""
+    state = source.get("review_state") or "pending"
+    flags = set()
+    held = state != "approved"
+    def visit(row, inherited=False):
+        nonlocal held
+        if isinstance(row, list):
+            for child in row:
+                visit(child, inherited)
+        if not isinstance(row, dict):
+            return
+        # A human decision on the derivative cannot clear a parent or
+        # individual source-cell hold, even if the link has no state field.
+        if ("review_state" in row and row["review_state"] != "approved") or (
+                row.get("human_review_required") and (inherited or row is source or state != "approved")):
+            held = True
+        for flag in row.get("qa_flags") or []:
+            if isinstance(flag, str):
+                flags.add(flag)
+        for name, child in row.items():
+            visit(child, inherited or name in {
+                "parent", "source_review", "lineage", "parents", "cell_sources", "model_ledger"})
+    visit(source)
+    return dict(review_state=state, human_review_required=held, qa_flags=sorted(flags))
+
+
+def job_review(job, asset):
+    def record(file):
+        try:
+            return json.loads((job/file).read_text(encoding="utf-8-sig"))["assets"][asset]
+        except (OSError, ValueError, TypeError, KeyError):
+            return {}
+    return review_evidence(dict(review_state=record("review.json").get("state","pending"),
+                                qa=record("qa_report.json"), parent=for_export(job)))
+
+
+def material_review(ctx):
+    if ctx["target_type"].startswith("job_"):
+        return job_review(ctx["root_dir"],ctx["item_id"])
+    kit = ctx.get("kit") or {}
+    component = next((c for c in kit.get("components",[]) if c["id"]==ctx["item_id"]),kit)
+    return review_evidence(component)
 
 
 def derived(kind, parent, jobs_root, items):
@@ -301,21 +461,30 @@ def derived(kind, parent, jobs_root, items):
         sources.add(parent_id)
     root = Path(jobs_root).resolve()
     jobs, missing, models = [], [], []
+    parents = []
     for job in sorted(str(j) for j in sources if j):
         path = (root / job).resolve()
         if path.parent != root or path.name != job:
             continue
         jobs.append(job)
-        records = for_export(path).get("models", [])
+        ledger = for_export(path)
+        records = ledger.get("models", [])
+        parents.append({k:ledger[k] for k in ("lineage","history_incomplete","missing_receipts","cell_sources",
+                                               "source_review","human_review_required","qa_flags") if k in ledger})
+        if ledger.get("history_incomplete") or ledger.get("missing_receipts"):
+            missing.append(job)
         if not records:
             missing.append(job)
         for record in records:
             if record not in models:
                 models.append(record)
-    return {"scope": kind, "source": "parent asset and generation batches", "parent_id": parent_id,
+    procedural = (kind in {"ui_kit", "vfx_kit"} and not sources and not kit.get("surface_texture")
+                  and bool(items) and set(items) <= set(kit.get("procedural_outputs", [])))
+    return {"no_weights": procedural, "generator": "studio_procedural" if procedural else None,
+            "scope": kind, "source": "parent asset and generation batches", "parent_id": parent_id,
             "parent_type": parent.get("target_type", kind), "items": sorted(set(items)),
             "source_jobs": jobs, "component_jobs": component_jobs,
-            "missing_receipts": missing, "models": models}
+            "missing_receipts": sorted(set(missing)), "parents": parents, "models": models}
 
 
 @contextmanager
@@ -371,6 +540,31 @@ def observe_weight_load(folder):
             os.close(fd)
 
 
+# LFS SHA-256 values from the immutable ACE-Step/Ace-Step1.5 Hub revision.
+# Kept independent of both the installed bytes and the loader observations.
+ACE_REVISION = "19671f406d603126926c1b7e2adc169acbcade22"
+ACE_PINS = {
+    "Qwen3-Embedding-0.6B/model.safetensors": "0437e45c94563b09e13cb7a64478fc406947a93cb34a7e05870fc8dcd48e23fd",
+    "acestep-5Hz-lm-1.7B/model.safetensors": "f161689da73e5ecefa28ff780d51c2d92a00f056d021d7933c779ed5c6cd7db8",
+    "acestep-v15-turbo/model.safetensors": "3f6e0797fad420a39bd33979eb6e840e30989e34a3794e843d23b60ec6e422d7",
+    "acestep-v15-turbo/silence_latent.pt": "a778e9dd942f5e8b2c09c55370782d318834432b03dabbcdf70e6ed49ad6358b",
+    "vae/diffusion_pytorch_model.safetensors": "da17edb604c40deaf09e9b24974e590d1ca83a374070e5d0884cfa4bed9a99b0"
+}
+ACE_REQUIRED = frozenset({
+    "Qwen3-Embedding-0.6B/model.safetensors",
+    "acestep-v15-turbo/model.safetensors",
+    "vae/diffusion_pytorch_model.safetensors",
+})
+
+
+# LFS object IDs in the two trees at Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign.
+VOICE_REVISION = "5ecdb67327fd37bb2e042aab12ff7391903235d3"
+VOICE_PINS = {
+    "model.safetensors": "391e8db219f292c515297cdceeb43e4eae67cdde35fa57e79a6a8a532fca0522",
+    "speech_tokenizer/model.safetensors": "836b7b357f5ea43e889936a3709af68dfe3751881acefe4ecf0dbd30ba571258",
+}
+
+
 def audio_receipt(kit, takes, root=None):
     """Inventory installed files at export. This cannot prove that every file was loaded."""
     import re
@@ -384,7 +578,7 @@ def audio_receipt(kit, takes, root=None):
         engine = t.get("actual_engine") or t.get("engine") or kit.get("engine") or "unknown"
         weights = t.get("executed_weights") or []
         per_take.append(dict(id=t.get("take_id"), engine=engine, seed=t.get("seed"), weights=weights,
-                             declared_license="MIT" if engine=="ace_step_1_5" else None,
+                             declared_license={"ace_step_1_5":"MIT","qwen3_tts_voicedesign":"Apache-2.0"}.get(engine),
                              execution="worker" if t.get("actual_engine") else "recorded_engine_only"))
     engines = sorted({t["engine"] for t in per_take})
     rows, absent, builtin = [], [], []
@@ -417,20 +611,62 @@ def audio_receipt(kit, takes, root=None):
                              "license_tier":spec["license_tier"], "license_note":spec["license_note"]})
         if len(rows) == first:
             absent.append(engine)
+    indexed = {(r["engine"], r["catalog_revision"], r["file"]): r for r in rows}
+    revisions = {(r["engine"], r["file"]): r["catalog_revision"] for r in rows}
     for take in per_take:
-        if take["engine"] in builtin:
+        engine = take["engine"]
+        if engine in builtin:
             take["declared_license"] = "CC0"
         for observed in take["weights"]:
-            key = take["engine"], observed["file"], observed["sha256"]
-            row = next((r for r in rows if (r["engine"],r["file"],r["sha256"]) == key), None)
-            if row:
-                row["verification"] = observed["verification"]
-                row.setdefault("take_ids",[]).append(take["id"])
-            else:
-                rows.append(dict(observed, engine=take["engine"], take_ids=[take["id"]],
-                                 matches_installation=False, declared_license=take["declared_license"]))
+            name = observed["file"]
+            rev = observed.get("catalog_revision") or revisions.get((engine, name))
+            key = engine, rev, name
+            if key not in indexed:
+                row = dict(engine=engine, file=name, catalog_revision=rev,
+                           sha256=None, verification="unverified")
+                indexed[key] = row
+                rows.append(row)
+            row = indexed[key]
+            row["declared_license"] = take["declared_license"]
+            row.setdefault("take_ids", []).append(take["id"])
+            row.setdefault("executed_sha256", []).append(observed["sha256"])
+            if not row.get("sha256") or row["sha256"] != observed["sha256"]:
+                row.update(verification="mismatch", matches_installation=False)
+            elif row.get("verification") != "mismatch":
+                row.update(verification=observed["verification"], matches_installation=True)
+    for row in rows:
+        if row["engine"]=="qwen3_tts_voicedesign" and row.get("catalog_revision")==VOICE_REVISION:
+            expected = VOICE_PINS.get(row["file"])
+            if expected:
+                row.update(catalog_sha256=expected,declared_license="Apache-2.0")
+                if row.get("sha256")!=expected or row.get("verification")=="mismatch":
+                    row["verification"]="mismatch"
+                elif row.get("executed_sha256") and row["verification"]=="opened_during_engine_init":
+                    row.update(verification="matched",usage="observed_open")
+        if row["engine"] != "ace_step_1_5" or row.get("catalog_revision") != ACE_REVISION:
+            continue
+        expected = ACE_PINS.get(row["file"])
+        if not expected:
+            continue
+        row.update(catalog_sha256=expected, declared_license="MIT",
+                   usage="observed_open" if row.get("take_ids") else "inventory_only")
+        if row["sha256"] and row["sha256"] != expected:
+            row["verification"] = "mismatch"
+        elif row["sha256"] == expected and row["verification"] != "mismatch":
+            row["verification"] = "matched"
+    for take in per_take:
+        if take["engine"]=="qwen3_tts_voicedesign":
+            observed={w["file"] for w in take["weights"] if w.get("verification")=="opened_during_engine_init"}
+            if set(VOICE_PINS)-observed or take["execution"]!="worker":
+                absent.append(f"{take['id']} missing VoiceDesign loader evidence")
+        if take["engine"] == "ace_step_1_5":
+            observed = {w.get("file") for w in take["weights"]
+                        if w.get("verification") == "opened_during_engine_init"}
+            missing = ACE_REQUIRED - observed
+            if missing or take["execution"] != "worker":
+                absent.append(f"{take['id']} missing ACE-Step loader evidence: {', '.join(sorted(missing))}")
     procedural = bool(engines) and engines == builtin
     return {"scope":"installed audio weights at export", "parent_id":kit["id"], "engines":engines,
             "takes":per_take,
             "models":rows, "missing_receipts":absent, "cc0_procedural":builtin, "no_weights":procedural,
-            "declared_license":"CC0" if procedural else ("MIT" if engines == ["ace_step_1_5"] else None)}
+            "declared_license":"CC0" if procedural else (per_take[0]["declared_license"] if len(engines)==1 else None)}

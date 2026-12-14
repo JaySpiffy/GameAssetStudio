@@ -1718,7 +1718,7 @@ public static class {pascal}
                 "height": c["height"],
                 "nine_slice_margins": c["nine_slice_margins"],
                 "state": c.get("state"),
-                "review_state": c["review_state"],
+                **model_ledger.review_evidence(c),
                 "qa_score": c.get("qa_score"),
             }
             for c in comps

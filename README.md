@@ -1,8 +1,19 @@
 # Spiffy Asset Studio Community 1.3.1 Beta
 
-Spiffy Asset Studio (formerly Game Asset Studio) by JaySpiffy. [YouTube](https://www.youtube.com/@SpiffyAssetStudio) · [Discord](https://discord.gg/eqfqafX6vx)
+Spiffy Asset Studio (formerly Game Asset Studio) by JaySpiffy. [Website](https://spiffyassetstudio.com) · [YouTube](https://www.youtube.com/@SpiffyAssetStudio) · [Discord](https://discord.gg/eqfqafX6vx) · [itch.io](https://jayspiffy.itch.io/)
 
-This source beta is for local testing. Keep a backup of your projects and use a separate installation while testing.
+> **[Download Community 1.3.1 Beta](https://github.com/JaySpiffy/GameAssetStudio/releases/latest)**
+>
+> Under **Assets**, choose [`SpiffyAssetStudio-Community-1.3.1-beta.zip`](https://github.com/JaySpiffy/GameAssetStudio/releases/download/v1.3.1/SpiffyAssetStudio-Community-1.3.1-beta.zip). Skip the two **Source code** archives.
+>
+> **Install on Windows** with Docker Desktop running in Linux container mode.
+> 1. Extract the ZIP into a permanent folder you can write to.
+> 2. Open the extracted folder and double-click **Setup Spiffy Asset Studio.cmd**.
+> 3. Review the recommended settings and select **Install Studio**.
+>
+> [Check hardware requirements](#hardware--compatibility) · [Full setup instructions](#quickstart)
+
+This beta is for local testing. Keep a backup of your projects and use a separate installation while testing.
 
 **Official repository:** [github.com/JaySpiffy/GameAssetStudio](https://github.com/JaySpiffy/GameAssetStudio) · by [JaySpiffy](https://github.com/JaySpiffy)
 
@@ -10,6 +21,7 @@ This source beta is for local testing. Keep a backup of your projects and use a 
 
 Open-source local 2D & 2.5D game asset production suite: hero sprites, 4/8-dir `Wan 2.2` & `MiniMax H3` (with synced 32 kHz stereo audio) animations, pluggable ComfyUI video workflows, 47-tile autotiles, 2D normal-map lighting, modular bone rigs, game audio, Godot 4 live-sync, and a 127-tool MCP server on a single 12–16 GB+ consumer GPU.
 
+[![Website](https://img.shields.io/badge/Website-spiffyassetstudio.com-5EE6C0?style=for-the-badge&logo=googlechrome&logoColor=white)](https://spiffyassetstudio.com) [![YouTube](https://img.shields.io/badge/YouTube-%40SpiffyAssetStudio-FF0000?style=for-the-badge&logo=youtube&logoColor=white)](https://www.youtube.com/@SpiffyAssetStudio) [![Discord](https://img.shields.io/badge/Discord-Join%20the%20community-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/eqfqafX6vx)
 [![Sponsor JaySpiffy](https://img.shields.io/badge/Sponsor-JaySpiffy-ea4aaa?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/JaySpiffy) [![Game Asset Store on itch.io](https://img.shields.io/badge/itch.io-Game%20Asset%20Store-FA5C5C?style=for-the-badge&logo=itchdotio&logoColor=white)](https://jayspiffy.itch.io/)
 [![GitHub Stars](https://img.shields.io/github/stars/JaySpiffy/GameAssetStudio?style=for-the-badge&logo=github)](https://github.com/JaySpiffy/GameAssetStudio/stargazers)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg?style=for-the-badge)](LICENSE)
@@ -24,6 +36,37 @@ Open-source local 2D & 2.5D game asset production suite: hero sprites, 4/8-dir `
 >
 > Want to see what the Studio can make? The [Medieval Fantasy Mega Pack](https://jayspiffy.itch.io/medieval-fantasy-mega-pack-375-hand-painted-props-normal-maps) has a free 10-prop sample. Bug reports, feedback, and sharing the project help too.
 
+<p align="center">
+  <img src="docs/images/readme-banner.gif" width="720" alt="Spiffy Asset Studio Community 1.3: a lighthouse keeper, a rescue ship and a potion shop, made with the Studio and playing in Godot 4"/>
+</p>
+
+<table>
+  <tr>
+    <td align="center"><img src="docs/images/anim-pippin-hover.gif" width="200" alt="Pippin the moth hovering"/><br/><sub><b>Flying</b> · hover loop</sub></td>
+    <td align="center"><img src="docs/images/anim-brine-idle.gif" width="200" alt="Brine the lighthouse keeper idling in the wind"/><br/><sub><b>Humanoid</b> · idle loop (Wan 2.2)</sub></td>
+    <td align="center"><img src="docs/images/anim-tideglass-swim.gif" width="200" alt="Tideglass the lanternfish swimming"/><br/><sub><b>Swimming</b> · swim cycle</sub></td>
+  </tr>
+</table>
+
+<p align="center">
+  <img src="docs/images/moonrise-cast.png" width="720" alt="The six pixel-art customers of Moonrise Market: Mira, Pippa, Bram, Opal, Moss and Sage"/><br/>
+  <sub><b>Moonrise Market cast</b> · pixel-art characters for a Godot 4 shop game</sub>
+</p>
+
+<table>
+  <tr>
+    <td width="33%"><img src="docs/images/game-moonrise-market.jpg" alt="Moonrise Market potion shop in Godot 4"/><br/><sub><b>Moonrise Market</b> · shop game</sub></td>
+    <td width="33%"><img src="docs/images/game-sunskip.jpg" alt="Sunskip rescue flight in Godot 4"/><br/><sub><b>Sunskip</b> · arcade flight</sub></td>
+    <td width="33%"><img src="docs/images/game-low-tide.jpg" alt="Low Tide lighthouse scene in Godot 4"/><br/><sub><b>Low Tide</b> · lighting scene</sub></td>
+  </tr>
+</table>
+
+![Spiffy Asset Studio Asset Library showing Moonrise Market sprites](docs/images/spiffy-asset-library.jpg)
+
+<sub>Art made locally with Spiffy Asset Studio 1.3 (AI-generated). The example games run in Godot 4; their code was written with AI coding agents.</sub>
+
+---
+
 ## Why Spiffy Asset Studio?
 
 Most AI game-art scripts stop at generating raw square PNGs. **Spiffy Asset Studio** handles the entire production pipeline locally with **zero API quotas or monthly fees**:
@@ -32,11 +75,14 @@ Most AI game-art scripts stop at generating raw square PNGs. **Spiffy Asset Stud
    - Text-to-sprite (`Qwen-Image-2512`), GPU `BiRefNet` transparent RGBA cutouts, halo/matte cleanup, and OKLab palette-locked pixel grids (`EPX` / nearest-neighbor).
    - Reference-locked 11-pose fighting/RPG character kits (`Qwen-Image-Edit-2511`), custom OpenPose skeleton editors, and `2dir`/`4dir`/`8dir` turnarounds.
    - **Modular 2D Rig Studio:** Slice hero sprites or custom equipment PNGs onto hierarchical 2D skeletons (`humanoid_standard`, `quadruped_standard`, `flying_standard`) with action & transition clips.
-2. **Sprite Animations, Pluggable Video Workflows & Synced MiniMax H3 Audio**
-   - Two-phase High→Low `Wan 2.2 14B` I2V, FLF2V, and multi-keyframe combo chains (`4–48` frames), constant-scale bounding-box registration, spark/prop-preserving non-destructive cutout cleanup (`auto` / `off` / `strict` with `_sheet_uncleaned.png` backups), foot-slide/seam/identity QA, external sprite-sheet ingest, and frame timeline editors.
-   - **Pluggable Local Video Backends (`wan2.2` | `minimax_h3` | `ltx_video` | `custom_workflow`):** Run native `MiniMax H3` (`MiniMaxH3ImageToVideo` + 8-step Turbo LoRA + 32 kHz stereo audio WSOLA-retimed onto the packed sprite sheet & Godot 4 timeline), `LTX-Video`, or bring any ComfyUI **Workflow → Export (API)** JSON with automatic container FPS/timestamp probing.
+2. **Sprite animation and video**
+   - **Keyframe Sprite Mode** uses `Qwen-Image-Edit-2511` to make 4–6 frame sheets from a character reference. Use **Single-Frame Reroll** to replace one pose while keeping the other frames intact.
+   - In **Fluid Video**, use **Span Repair** to regenerate a range between two approved frames. Wan 2.2 is the default. You can also use MiniMax H3 with synced audio or import a ComfyUI workflow in API format.
+   - Choose a preset in one click. **High Detail 2D** keeps painted detail, **Fast Preview** tests motion quickly and **Retro Pixel (64px)** uses a chunky pixel grid.
 3. **Worlds, 47-Tile Autotiles & Interactive Scene Assembler**
    - Strictly orthographic seamless terrain/water tiles, 47-tile blob / isometric / side-scroller autotile atlases, isolated world props, horizontal-wrap parallax backdrops, collision painting, and playable 2D scene assembly.
+   - Props follow the project camera. Choose `topdown_prop_sprite` for a 55° three-quarter RPG view or `overhead_90_prop` for a 90° straight-down view.
+   - World Kit exports are atomic. If a required tile is missing or changes during export, Studio withholds the entire ZIP.
 4. **UI Kits & Visual HUD Layout Builder**
    - Cohesive 9-slice panels, 5-state buttons, bars, slots, item icons, and a drag-and-drop anchor-responsive HUD layout editor.
 5. **Refine Workbench, Pixel Editor & 2D PBR Lighting**
@@ -67,7 +113,7 @@ Spiffy Asset Studio **automatically detects your GPU architecture** at runtime (
 
 ### Windows guided setup
 
-1. Extract the ZIP into a permanent writable folder. Start [Docker Desktop](https://docs.docker.com/desktop/setup/install/windows-install/) with Linux containers.
+1. [Download the Community ZIP](https://github.com/JaySpiffy/GameAssetStudio/releases/latest) from **Assets** and extract it into a permanent writable folder. Start [Docker Desktop](https://docs.docker.com/desktop/setup/install/windows-install/) with Linux containers.
 2. Double-click **Setup Spiffy Asset Studio.cmd**. Review the recommended mode, image pack and optional Wan 2.2 animation models. Setup uses Python inside Docker.
 3. Select **Install Studio**. Leave the window open during the build and downloads. The browser opens once Studio connects.
 
@@ -132,10 +178,11 @@ Visit **http://127.0.0.1:8190** (or use `Start-Studio.cmd [lite|remote]` / `Stop
 
 ## Engine Exports & Godot 4 Live Sync
 
-Every studio exports validated, drop-in engine bundles (`validate_export_pack`):
-- **Godot 4.3+ / 4.6:** SpriteFrames `.tres` with exact tick-derived frame durations, MaxRects trimmed `AtlasTexture` margins (`50–65%` smaller VRAM footprint), pre-configured lossless `.png.import` sidecars (including OpenGL `+Y` normal & roughness maps), TileSet autotiles, collision layers, and timeline audio cues.
+Run `validate_export_pack` before importing a pack. It reports engine checks separately from `model_ledger` provenance. Review the source history, SHA-256 hashes and declared licence receipts where available. Missing receipts or conflicting hashes can block release readiness even when a pack loads in the engine.
+
+- **Godot 4.6** grounds sprites at their painted feet. Individual scenes play their named clips, and timeline helpers use `set_frame` for timing and trigger cues on frame 0. Packs include `SpriteFrames` resources, trimmed `AtlasTexture` margins, lossless PNG import settings, TileSet autotiles and collision layers.
   - **1-Click Godot 4 Live Sync Plugin:** Copy [`integrations/godot4/addons/game_asset_studio_sync`](integrations/godot4/addons/game_asset_studio_sync) (or download `/api/integrations/godot4_plugin.zip` from the running UI) into your Godot project's `addons/` folder for incremental SHA-256 live syncing.
-- **Unity 2D:** Sprite sheets, `.png.meta` slice/pivot definitions, `.anim` clips, and materials.
+- **Unity 6 (URP 2D)** supports cold import without a `uGUI` dependency. Packs include generated `AnimatorController` assets, `.anim` clips, painted-foot sprite pivots, unique sheet filenames and sliced 2:1 isometric atlases. URP 2D materials support normals and emission, and particle VFX use transparent blending.
 - **LDtk 1.5.3 / Tiled 1.10 / Aseprite / Generic ZIP:** Ready-to-open level projects, JSON frame tags, and clean RGBA packs.
 
 ---
@@ -229,12 +276,13 @@ Spiffy Asset Studio's codebase is **MIT licensed** ([`LICENSE`](LICENSE)). Upstr
 
 ---
 
-## Roadmap (`v1.3.0`+) & Community
+## Roadmap (v1.3.2+) & Community
 
-Have a sprite showcase, GPU timing report, or feature request? Join [**GitHub Discussions**](https://github.com/JaySpiffy/GameAssetStudio/discussions) or open an issue!
+- Give artists more control over character motion and contact poses, and improve wardrobe consistency across views.
+- Reduce peak memory use on 10–12 GB VRAM cards and leave more headroom for four-direction cutouts on 16 GB RAM systems running Lite.
+- Expand video workflows and engine export presets based on community feedback.
 
-- **10–12 GB VRAM Polish:** Tighter GGUF / offload presets, smoother `docker-compose.lite.yml` defaults for RTX 3080 / 4070 cards, and clearer hardware preflight diagnostics.
-- **More Community Video & Engine Presets:** Additional pluggable ComfyUI video workflows and engine export profiles based on user feedback.
+Share sprites, GPU timings or feature requests in [GitHub Discussions](https://github.com/JaySpiffy/GameAssetStudio/discussions) or open an issue.
 
 ---
 

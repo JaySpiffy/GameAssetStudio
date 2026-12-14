@@ -15,9 +15,35 @@ Game Asset Studio is now Spiffy Asset Studio. Existing model storage and integra
 
 ## Changes in 1.3.1
 
-- Fixed palette injection, missing World Kit files, atlas checks and animation timing.
-- Preserved clip names and editor profiles. Added movement warnings for identical poses.
-- Verified model SHA-256 digests, protected other Studio installations and raised the Lite cutout memory limit.
+### Sprites and editing
+
+- **Keyframe Sprite Mode** uses `Qwen-Image-Edit-2511` to make 4–6 frame sheets. Single-Frame Reroll replaces one pose. Span Repair regenerates a selected range in Fluid Video while preserving the surrounding frames.
+- Choose **High Detail 2D**, **Fast Preview** or **Retro Pixel (64px)** in one click.
+- Top-down props now follow the project camera. Choose `topdown_prop_sprite` for a 55° three-quarter RPG view or `overhead_90_prop` for a 90° straight-down view.
+- All nine palette colours guide the scene while giving character colours priority. Colour-only edits lock the original silhouette and flag failed transfers.
+
+### Editing and export checks
+
+- Studio remembers the selected editor profile and warns when a movement action starts and ends on the same pose.
+- Export checks catch empty or incorrectly sized atlas cells and preserve user-defined clip names and animation timing.
+
+### Engine exports
+
+- **Godot 4.6** uses painted foot contact for grounding, with a 0 px gap in the test scenes. Individual scenes play their named clips. Timeline helpers use `set_frame` and fire frame-0 cues. World Kit exports are atomic. If a required tile is missing or changes during export, the ZIP is withheld.
+- **Unity 6** cold import passed with zero C# errors without uGUI. Fixes cover URP 2D normals and emission, transparent particle VFX, generated `AnimatorController` assets, sliced 2:1 isometric atlases and unique sheet filenames.
+
+### Review, receipts and setup
+
+- Technical checks and visual review are separate. Audio QA detects sustained quiet gaps and silent tails in music loops.
+- Exported `model_ledger` receipts include source history, SHA-256 hashes and declared licences where available. Missing receipts and hash conflicts are reported separately from engine checks.
+- SHA-256 verification passed for **31/31** installed catalog files. Hugging Face downloads are pinned to exact commits.
+- Remote mode has a slim CPU-only `Dockerfile.remote`. Lite has a higher RAM budget. Windows launchers check container ownership before starting or stopping Studio.
+
+### Known Beta Limits
+
+Character motion and wardrobe consistency across views still need artist review. Check facing, hands, garments and foot contact, then reroll individual frames as needed. Further motion and contact-pose controls are underway for 1.3.2.
+
+On 16 GB RAM systems using Lite, keep extra host memory free during four-direction CPU cutouts. Studio may stop the job if there is too little memory available.
 
 ## Changes in 1.3.0
 

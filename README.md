@@ -37,7 +37,7 @@ Open-source local 2D & 2.5D game asset production suite: hero sprites, 4/8-dir `
 > Want to see what the Studio can make? The [Medieval Fantasy Mega Pack](https://jayspiffy.itch.io/medieval-fantasy-mega-pack-375-hand-painted-props-normal-maps) has a free 10-prop sample. Bug reports, feedback, and sharing the project help too.
 
 <p align="center">
-  <img src="docs/images/readme-banner.gif" width="720" alt="Spiffy Asset Studio Community 1.3: a lighthouse keeper, a rescue ship and a potion shop, made with the Studio and playing in Godot 4"/>
+  <img src="docs/images/readme-banner.gif" width="720" alt="Spiffy Asset Studio Community 1.3.1 workflow: prompt to High Detail 2D Ember Fox, single-frame reroll repair, locked 55° and 90° camera angles, 2D normal and emissive lantern lighting, and live Godot 4.6 gameplay"/>
 </p>
 
 <table>
@@ -61,9 +61,9 @@ Open-source local 2D & 2.5D game asset production suite: hero sprites, 4/8-dir `
   </tr>
 </table>
 
-![Spiffy Asset Studio Asset Library showing Moonrise Market sprites](docs/images/spiffy-asset-library.jpg)
+![Spiffy Asset Studio Community 1.3.1 Beta Asset Library with local GPU ready and 10 approved painted assets](docs/images/spiffy-asset-library.jpg)
 
-<sub>Art made locally with Spiffy Asset Studio 1.3 (AI-generated). The example games run in Godot 4; their code was written with AI coding agents.</sub>
+<sub>Art made locally with Spiffy Asset Studio 1.3.1 (AI-generated). The example games run in Godot 4; their code was written with AI coding agents.</sub>
 
 ---
 

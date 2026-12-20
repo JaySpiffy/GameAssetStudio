@@ -11,15 +11,15 @@ Open source · Godot 4 and Unity exports</p>
 <p align="center"><a href="#install-community-132-beta">Install</a> · <a href="#hardware--compatibility">Hardware</a> · <a href="https://spiffyassetstudio.com/tools/">Free tools</a> · <a href="https://discord.gg/eqfqafX6vx">Discord</a></p>
 
 <p align="center">
-  <a href="https://raw.githubusercontent.com/JaySpiffy/GameAssetStudio/main/docs/showcase/moonlit-harbour.mp4"><img width="100%" src="docs/showcase/courtyard.webp" alt="Seven creatures cast spells in a moonlit courtyard to celebrate 500 GitHub stars. Play the full film with sound."></a><br>
-  <strong><a href="https://raw.githubusercontent.com/JaySpiffy/GameAssetStudio/main/docs/showcase/moonlit-harbour.mp4">▶ Watch the film · 28s</a></strong> &nbsp; · &nbsp; <a href="https://raw.githubusercontent.com/JaySpiffy/GameAssetStudio/main/docs/showcase/walkthrough.mp4">Walkthrough · 26s</a>
+  <a href="https://raw.githubusercontent.com/JaySpiffy/GameAssetStudio/main/docs/showcase/moonlit-harbour.mp4"><img width="100%" src="docs/showcase/courtyard.webp" alt="Seven creatures cast spells in a moonlit courtyard to celebrate 500 GitHub stars. Download the full film with sound."></a><br>
+  <strong><a href="https://raw.githubusercontent.com/JaySpiffy/GameAssetStudio/main/docs/showcase/moonlit-harbour.mp4">Download film · 28s</a></strong> &nbsp; · &nbsp; <a href="https://raw.githubusercontent.com/JaySpiffy/GameAssetStudio/main/docs/showcase/walkthrough.mp4">Download walkthrough · 26s</a>
 </p>
 
 **Thank you for 500+ GitHub stars!** We made the creatures, animations, magic effects, snowy harbour and both Christmas voices in **Spiffy 1.4** for *Moonlit Harbour*. We added the music, sound mix, sleigh choreography, fireworks, titles and final edit separately.
 
 ## From a prompt to a finished scene
 
-We started with *“a moon fox with a tail of blue fire.”* Follow Moonfire from the first image to the courtyard, then see how the dragon, lightning and boulder came together.
+We started with *“a moon fox with a tail of blue fire.”* Follow Moonfire from the first image to the courtyard, then see how the dragon, lightning and boulder came together. Select a cover to download the MP4.
 
 <p align="center">
   <a href="https://raw.githubusercontent.com/JaySpiffy/GameAssetStudio/main/docs/showcase/moonfire.mp4"><img src="docs/showcase/moonfire.jpg" width="49%" alt="Make Moonfire and remove the background · 12 seconds"></a>

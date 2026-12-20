@@ -1,44 +1,60 @@
-# Spiffy Asset Studio Community 1.3.2 Beta
+<h1 align="center">Spiffy Asset Studio</h1>
 
-Spiffy Asset Studio (formerly Game Asset Studio) by JaySpiffy. [Website](https://spiffyassetstudio.com) · [YouTube](https://www.youtube.com/@SpiffyAssetStudio) · [Discord](https://discord.gg/eqfqafX6vx) · [itch.io](https://jayspiffy.itch.io/)
+<p align="center">Create sprites, animate characters and build 2D worlds on your own PC.<br>
+Open source · Godot 4 and Unity exports</p>
 
-> **[Download Community 1.3.2 Beta](https://github.com/JaySpiffy/GameAssetStudio/releases/latest)**
->
-> Under **Assets**, choose [`SpiffyAssetStudio-Community-1.3.2-beta.zip`](https://github.com/JaySpiffy/GameAssetStudio/releases/download/v1.3.2/SpiffyAssetStudio-Community-1.3.2-beta.zip). Skip the two **Source code** archives.
->
-> [SHA-256 checksum](https://github.com/JaySpiffy/GameAssetStudio/releases/download/v1.3.2/SpiffyAssetStudio-Community-1.3.2-beta.sha256) for the ZIP
->
-> `f750528a3ed2c3c9024f8b10a8e17d141e3883b873cbed5fc37698b33ed7664e`
->
-> **Install on Windows** with Docker Desktop running in Linux container mode.
-> 1. Extract the ZIP into a permanent folder you can write to.
-> 2. Open the extracted folder and double-click **Setup Spiffy Asset Studio.cmd**.
-> 3. Check the **NVIDIA GPU** selector in the Setup Wizard, review the recommended mode and model pack, then select **Install Studio**.
->
-> [Check hardware requirements](#hardware--compatibility) · [Full setup instructions](#quickstart)
+<p align="center">
+  <a href="https://github.com/JaySpiffy/GameAssetStudio/releases/download/v1.3.2/SpiffyAssetStudio-Community-1.3.2-beta.zip"><img width="45%" src="docs/showcase/download.svg" alt="Download free Community 1.3.2 Beta ZIP"></a>
+  <a href="https://spiffyassetstudio.com/?demo=community#inside"><img width="45%" src="docs/showcase/preview.svg" alt="Explore the 1.4 browser preview"></a>
+</p>
 
-This beta is for local testing. Keep a backup of your projects and use a separate installation while testing.
+<p align="center"><a href="#install-community-132-beta">Install</a> · <a href="#hardware--compatibility">Hardware</a> · <a href="https://spiffyassetstudio.com/tools/">Free tools</a> · <a href="https://discord.gg/eqfqafX6vx">Discord</a></p>
 
-**Official repository:** [github.com/JaySpiffy/GameAssetStudio](https://github.com/JaySpiffy/GameAssetStudio) · by [JaySpiffy](https://github.com/JaySpiffy)
+<p align="center">
+  <a href="https://raw.githubusercontent.com/JaySpiffy/GameAssetStudio/main/docs/showcase/moonlit-harbour.mp4"><img width="100%" src="docs/showcase/courtyard.webp" alt="Seven creatures cast spells in a moonlit courtyard to celebrate 500 GitHub stars. Play the full film with sound."></a><br>
+  <strong><a href="https://raw.githubusercontent.com/JaySpiffy/GameAssetStudio/main/docs/showcase/moonlit-harbour.mp4">▶ Watch the film · 28s</a></strong> &nbsp; · &nbsp; <a href="https://raw.githubusercontent.com/JaySpiffy/GameAssetStudio/main/docs/showcase/walkthrough.mp4">Walkthrough · 26s</a>
+</p>
 
-**Generate a character, turn it into animated sprites, and export it straight to Godot 4 or Unity — 100% locally on your own GPU (MIT license, zero subscriptions).**
+**Thank you for 500+ GitHub stars!** We made the creatures, animations, magic effects, snowy harbour and both Christmas voices in **Spiffy 1.4** for *Moonlit Harbour*. We added the music, sound mix, sleigh choreography, fireworks, titles and final edit separately.
 
-Open-source local 2D & 2.5D game asset production suite: hero sprites, 4/8-dir `Wan 2.2` & `MiniMax H3` (with synced 32 kHz stereo audio) animations, pluggable ComfyUI video workflows, 47-tile autotiles, 2D normal-map lighting, modular bone rigs, game audio, Godot 4 live-sync, and a 127-tool MCP server on a single 12–16 GB+ consumer GPU.
+## From a prompt to a finished scene
 
-[![Website](https://img.shields.io/badge/Website-spiffyassetstudio.com-5EE6C0?style=for-the-badge&logo=googlechrome&logoColor=white)](https://spiffyassetstudio.com) [![YouTube](https://img.shields.io/badge/YouTube-%40SpiffyAssetStudio-FF0000?style=for-the-badge&logo=youtube&logoColor=white)](https://www.youtube.com/@SpiffyAssetStudio) [![Discord](https://img.shields.io/badge/Discord-Join%20the%20community-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/eqfqafX6vx)
-[![Sponsor JaySpiffy](https://img.shields.io/badge/Sponsor-JaySpiffy-ea4aaa?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/JaySpiffy) [![Game Asset Store on itch.io](https://img.shields.io/badge/itch.io-Game%20Asset%20Store-FA5C5C?style=for-the-badge&logo=itchdotio&logoColor=white)](https://jayspiffy.itch.io/)
-[![GitHub Stars](https://img.shields.io/github/stars/JaySpiffy/GameAssetStudio?style=for-the-badge&logo=github)](https://github.com/JaySpiffy/GameAssetStudio/stargazers)
-[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg?style=for-the-badge)](LICENSE)
-[![GPU: NVIDIA 12-16GB+ VRAM](https://img.shields.io/badge/GPU-RTX%2030%2F40%2F50%20(12--16GB%2B)-76b900.svg?style=for-the-badge)](#hardware--compatibility)
-[![Engines: Godot 4 | Unity | LDtk | Tiled | Aseprite](https://img.shields.io/badge/Exports-Godot%204%20%7C%20Unity%20%7C%20LDtk%20%7C%20Tiled-478cbf.svg?style=for-the-badge)](#engine-exports--godot-4-live-sync)
-[![MCP Tools: 127](https://img.shields.io/badge/MCP%20Tools-127%20Stdio-blueviolet.svg?style=for-the-badge)](studio_mcp/README.md)
+We started with *“a moon fox with a tail of blue fire.”* Follow Moonfire from the first image to the courtyard, then see how the dragon, lightning and boulder came together.
 
-## Support the Project
+<p align="center">
+  <a href="https://raw.githubusercontent.com/JaySpiffy/GameAssetStudio/main/docs/showcase/moonfire.mp4"><img src="docs/showcase/moonfire.jpg" width="49%" alt="Make Moonfire and remove the background · 12 seconds"></a>
+  <a href="https://raw.githubusercontent.com/JaySpiffy/GameAssetStudio/main/docs/showcase/cinder.mp4"><img src="docs/showcase/cinder.jpg" width="49%" alt="Animate Cinder the dragon from a still · 12 seconds"></a><br>
+  <a href="https://raw.githubusercontent.com/JaySpiffy/GameAssetStudio/main/docs/showcase/lightning.mp4"><img src="docs/showcase/lightning.jpg" width="49%" alt="Build a 16-frame lightning spell on CPU · 11 seconds"></a>
+  <a href="https://raw.githubusercontent.com/JaySpiffy/GameAssetStudio/main/docs/showcase/boulder.mp4"><img src="docs/showcase/boulder.jpg" width="49%" alt="Behind the edit, timing the golem’s throw in compositing · 15 seconds"></a>
+</p>
 
-> [!NOTE]
-> Spiffy Asset Studio is free and open source. If it saves you time, you can [sponsor development on GitHub](https://github.com/sponsors/JaySpiffy) or [browse the game assets I make with it on itch.io](https://jayspiffy.itch.io/).
->
-> Want to see what the Studio can make? The [Medieval Fantasy Mega Pack](https://jayspiffy.itch.io/medieval-fantasy-mega-pack-375-hand-painted-props-normal-maps) has a free 10-prop sample. Bug reports, feedback, and sharing the project help too.
+[Sprite cutout](https://raw.githubusercontent.com/JaySpiffy/GameAssetStudio/main/docs/showcase/moonfire.mp4) · [Dragon animation](https://raw.githubusercontent.com/JaySpiffy/GameAssetStudio/main/docs/showcase/cinder.mp4) · [Spell effects](https://raw.githubusercontent.com/JaySpiffy/GameAssetStudio/main/docs/showcase/lightning.mp4) · [Behind the edit](https://raw.githubusercontent.com/JaySpiffy/GameAssetStudio/main/docs/showcase/boulder.mp4)
+
+**Inside the 1.4 preview** — [Recolour a lantern](https://raw.githubusercontent.com/JaySpiffy/GameAssetStudio/main/docs/showcase/lantern.gif) · [Character Hub](https://raw.githubusercontent.com/JaySpiffy/GameAssetStudio/main/docs/showcase/character.gif) · [Light a sprite](https://raw.githubusercontent.com/JaySpiffy/GameAssetStudio/main/docs/showcase/lighting.gif) · [Paint terrain](https://raw.githubusercontent.com/JaySpiffy/GameAssetStudio/main/docs/showcase/terrain.gif) · [Build and playtest](https://raw.githubusercontent.com/JaySpiffy/GameAssetStudio/main/docs/showcase/playtest.gif)
+
+## Install Community 1.3.2 Beta
+
+**1.3.2 Beta is the current desktop download.** [Try the 1.4 interface in your browser](https://spiffyassetstudio.com/?demo=community#inside) to explore the upcoming release. The preview does not run local AI generation.
+
+For local generation, [check your NVIDIA GPU and system requirements](#hardware--compatibility) before installing. On Windows, start Docker Desktop in Linux container mode.
+
+1. [Download the Community 1.3.2 Beta ZIP](https://github.com/JaySpiffy/GameAssetStudio/releases/download/v1.3.2/SpiffyAssetStudio-Community-1.3.2-beta.zip) and extract it to a permanent folder you can write to.
+2. Double-click **Setup Spiffy Asset Studio.cmd** and check the GPU selected in the wizard.
+3. Review the suggested mode and model pack, then choose **Install Studio**.
+
+Keep a backup of your projects and use a separate installation while testing. [Full setup guide](#quickstart) · [Release notes](https://github.com/JaySpiffy/GameAssetStudio/releases/tag/v1.3.2) · [Model licences](#model--audio-licenses)
+
+<details>
+<summary>Verify your download with SHA-256</summary>
+
+Choose the packaged ZIP from [release assets](https://github.com/JaySpiffy/GameAssetStudio/releases/tag/v1.3.2). Skip the two source archives. Compare the ZIP with the [published checksum](https://github.com/JaySpiffy/GameAssetStudio/releases/download/v1.3.2/SpiffyAssetStudio-Community-1.3.2-beta.sha256).
+
+`f750528a3ed2c3c9024f8b10a8e17d141e3883b873cbed5fc37698b33ed7664e`
+
+</details>
+
+<details>
+<summary>Earlier Community examples — sprite loops, pixel art and three Godot games</summary>
 
 <p align="center">
   <img src="docs/images/readme-banner.gif" width="720" alt="Spiffy Asset Studio Community 1.3.1 workflow: prompt to High Detail 2D Ember Fox, single-frame reroll repair, locked 55° and 90° camera angles, 2D normal and emissive lantern lighting, and live Godot 4.6 gameplay"/>
@@ -68,6 +84,21 @@ Open-source local 2D & 2.5D game asset production suite: hero sprites, 4/8-dir `
 ![Spiffy Asset Studio Community 1.3.1 Beta Asset Library with local GPU ready and 10 approved painted assets](docs/images/spiffy-asset-library.jpg)
 
 <sub>Art made locally with Spiffy Asset Studio 1.3.1 (AI-generated). The example games run in Godot 4; their code was written with AI coding agents.</sub>
+
+</details>
+
+## Join the community
+
+[Website](https://spiffyassetstudio.com/) · [Discord](https://discord.gg/eqfqafX6vx) · [YouTube](https://www.youtube.com/@SpiffyAssetStudio) · [itch.io](https://jayspiffy.itch.io/) · [MCP tools](studio_mcp/README.md) · [MIT licence](LICENSE)
+
+Spiffy Asset Studio was formerly called Game Asset Studio. Created by [JaySpiffy](https://github.com/JaySpiffy).
+
+## Support the Project
+
+> [!NOTE]
+> Spiffy Asset Studio is free and open source. If it saves you time, you can [sponsor development on GitHub](https://github.com/sponsors/JaySpiffy) or [browse the game assets I make with it on itch.io](https://jayspiffy.itch.io/).
+>
+> Want to see what the Studio can make? The [Medieval Fantasy Mega Pack](https://jayspiffy.itch.io/medieval-fantasy-mega-pack-375-hand-painted-props-normal-maps) has a free 10-prop sample. Bug reports, feedback, and sharing the project help too.
 
 ---
 

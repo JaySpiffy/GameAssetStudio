@@ -8,14 +8,22 @@ Open source · Godot 4 and Unity exports</p>
   <a href="https://spiffyassetstudio.com/?demo=community#inside"><img width="45%" src="docs/showcase/preview.svg" alt="Explore the 1.4 browser preview"></a>
 </p>
 
-<p align="center"><a href="#install-community-132-beta">Install</a> · <a href="#hardware--compatibility">Hardware</a> · <a href="https://spiffyassetstudio.com/tools/">Free tools</a> · <a href="https://discord.gg/eqfqafX6vx">Discord</a></p>
+<p align="center"><a href="#install-community-132-beta">Install</a> · <a href="#hardware--compatibility">Hardware</a> · <a href="https://spiffyassetstudio.com/tools/">Free tools</a> · <a href="https://discord.gg/eqfqafX6vx">Discord</a> · <a href="https://github.com/sponsors/JaySpiffy">Sponsor</a></p>
 
 <p align="center">
   <a href="https://raw.githubusercontent.com/JaySpiffy/GameAssetStudio/main/docs/showcase/moonlit-harbour.mp4"><img width="100%" src="docs/showcase/courtyard.webp" alt="Seven creatures cast spells in a moonlit courtyard to celebrate 500 GitHub stars. Download the full film with sound."></a><br>
   <strong><a href="https://raw.githubusercontent.com/JaySpiffy/GameAssetStudio/main/docs/showcase/moonlit-harbour.mp4">Download film · 28s</a></strong> &nbsp; · &nbsp; <a href="https://raw.githubusercontent.com/JaySpiffy/GameAssetStudio/main/docs/showcase/walkthrough.mp4">Download walkthrough · 26s</a>
 </p>
 
-**Thank you for 500+ GitHub stars!** We made the creatures, animations, magic effects, snowy harbour and both Christmas voices in **Spiffy 1.4** for *Moonlit Harbour*. We added the music, sound mix, sleigh choreography, fireworks, titles and final edit separately.
+*Moonlit Harbour* is a **1.4 development preview**. We made the creatures, animations, magic effects, snowy harbour and both Christmas voices in Spiffy. We added the music, sound mix, sleigh choreography, fireworks, titles and final edit separately.
+
+> **♥ Keep Spiffy free and open source**
+>
+> I’m James, an independent UK developer. I built Spiffy so you can make game art locally without subscriptions or generation credits. Sponsorship gives me time to fix bugs and test new features on affordable hardware.
+>
+> **[Sponsor monthly](https://github.com/sponsors/JaySpiffy)** · **[☕ Buy me a coffee](https://github.com/sponsors/JaySpiffy?frequency=one-time)**
+>
+> A star, a bug report or a screenshot of something you’ve made helps too.
 
 ## From a prompt to a finished scene
 
@@ -93,12 +101,11 @@ Choose the packaged ZIP from [release assets](https://github.com/JaySpiffy/GameA
 
 Spiffy Asset Studio was formerly called Game Asset Studio. Created by [JaySpiffy](https://github.com/JaySpiffy).
 
-## Support the Project
+## More ways to help
 
-> [!NOTE]
-> Spiffy Asset Studio is free and open source. If it saves you time, you can [sponsor development on GitHub](https://github.com/sponsors/JaySpiffy) or [browse the game assets I make with it on itch.io](https://jayspiffy.itch.io/).
->
-> Want to see what the Studio can make? The [Medieval Fantasy Mega Pack](https://jayspiffy.itch.io/medieval-fantasy-mega-pack-375-hand-painted-props-normal-maps) has a free 10-prop sample. Bug reports, feedback, and sharing the project help too.
+[Show us what you made](https://github.com/JaySpiffy/GameAssetStudio/discussions) or [report a bug](https://github.com/JaySpiffy/GameAssetStudio/issues). You can also [browse the free asset packs](https://jayspiffy.itch.io/) and try the [Medieval Fantasy Mega Pack sample](https://jayspiffy.itch.io/medieval-fantasy-mega-pack-375-hand-painted-props-normal-maps).
+
+For hardware loans, testing partnerships and business enquiries, [get in touch with James](https://spiffyassetstudio.com/sponsors/).
 
 ---
 

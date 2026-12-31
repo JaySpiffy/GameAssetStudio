@@ -1,12 +1,12 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="820" height="352" viewBox="0 0 820 352" role="img" aria-labelledby="title desc">
 <title id="title">Game Asset Studio — GitHub star history</title>
-<desc id="desc">611 GitHub stars, checked 30 Dec 2026. Cumulative current stars by date.</desc>
+<desc id="desc">613 GitHub stars, checked 31 Dec 2026. Cumulative current stars by date.</desc>
 <rect width="820" height="352" rx="16" fill="#101c26"/>
 <g font-family="system-ui, -apple-system, Segoe UI, sans-serif">
 <text x="28" y="34" fill="#a3b8c7" font-size="12" font-weight="600" letter-spacing="1.7">GAME ASSET STUDIO  /  STAR HISTORY</text>
-<text x="28" y="80" fill="#eff7f4" font-size="38" font-weight="700">611</text>
+<text x="28" y="80" fill="#eff7f4" font-size="38" font-weight="700">613</text>
 <text x="108" y="79" fill="#a3b8c7" font-size="16">stars</text>
-<text x="792" y="34" text-anchor="end" fill="#a3b8c7" font-size="12">Updated 30 Dec 2026 · UTC</text>
+<text x="792" y="34" text-anchor="end" fill="#a3b8c7" font-size="12">Updated 31 Dec 2026 · UTC</text>
 <text x="792" y="78" text-anchor="end" fill="#79d9ac" font-size="12">Source: GitHub API</text>
 <path d="M75 277.00H779" stroke="#31434f" stroke-width="1"/>
 <text x="63" y="281.00" text-anchor="end" font-size="11" fill="#a3b8c7">0</text>
@@ -18,13 +18,13 @@
 <text x="63" y="157.25" text-anchor="end" font-size="11" fill="#a3b8c7">600</text>
 <path d="M75 112.00H779" stroke="#31434f" stroke-width="1"/>
 <text x="63" y="116.00" text-anchor="end" font-size="11" fill="#a3b8c7">800</text>
-<path d="M75.00 277.00 L93.53 277.00 L112.05 277.00 L130.58 277.00 L149.11 277.00 L167.63 277.00 L186.16 277.00 L204.68 277.00 L223.21 277.00 L241.74 277.00 L260.26 277.00 L278.79 277.00 L297.32 277.00 L315.84 277.00 L334.37 259.26 L352.89 235.96 L371.42 226.47 L389.95 223.79 L408.47 213.68 L427.00 202.96 L445.53 199.66 L464.05 196.15 L482.58 192.23 L501.11 190.17 L519.63 188.93 L538.16 185.43 L556.68 175.73 L575.21 166.86 L593.74 164.80 L612.26 164.39 L630.79 163.36 L649.32 161.71 L667.84 161.29 L686.37 160.68 L704.89 155.72 L723.42 153.46 L741.95 152.43 L760.47 151.60 L779.00 150.98 L779.00 277 L75.00 277 Z" fill="#47bd8a" fill-opacity=".13"/>
-<path d="M75.00 277.00 L93.53 277.00 L112.05 277.00 L130.58 277.00 L149.11 277.00 L167.63 277.00 L186.16 277.00 L204.68 277.00 L223.21 277.00 L241.74 277.00 L260.26 277.00 L278.79 277.00 L297.32 277.00 L315.84 277.00 L334.37 259.26 L352.89 235.96 L371.42 226.47 L389.95 223.79 L408.47 213.68 L427.00 202.96 L445.53 199.66 L464.05 196.15 L482.58 192.23 L501.11 190.17 L519.63 188.93 L538.16 185.43 L556.68 175.73 L575.21 166.86 L593.74 164.80 L612.26 164.39 L630.79 163.36 L649.32 161.71 L667.84 161.29 L686.37 160.68 L704.89 155.72 L723.42 153.46 L741.95 152.43 L760.47 151.60 L779.00 150.98" fill="none" stroke="#79d9ac" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
-<circle cx="779.00" cy="150.98" r="4.5" fill="#79d9ac" stroke="#101c26" stroke-width="1.5"/>
+<path d="M75.00 277.00 L93.05 277.00 L111.10 277.00 L129.15 277.00 L147.21 277.00 L165.26 277.00 L183.31 277.00 L201.36 277.00 L219.41 277.00 L237.46 277.00 L255.51 277.00 L273.56 277.00 L291.62 277.00 L309.67 277.00 L327.72 259.26 L345.77 235.96 L363.82 226.47 L381.87 223.79 L399.92 213.68 L417.97 202.96 L436.03 199.66 L454.08 196.15 L472.13 192.23 L490.18 190.17 L508.23 188.93 L526.28 185.43 L544.33 175.73 L562.38 166.86 L580.44 164.80 L598.49 164.39 L616.54 163.36 L634.59 161.71 L652.64 161.29 L670.69 160.68 L688.74 155.72 L706.79 153.46 L724.85 152.43 L742.90 151.60 L760.95 150.78 L779.00 150.57 L779.00 277 L75.00 277 Z" fill="#47bd8a" fill-opacity=".13"/>
+<path d="M75.00 277.00 L93.05 277.00 L111.10 277.00 L129.15 277.00 L147.21 277.00 L165.26 277.00 L183.31 277.00 L201.36 277.00 L219.41 277.00 L237.46 277.00 L255.51 277.00 L273.56 277.00 L291.62 277.00 L309.67 277.00 L327.72 259.26 L345.77 235.96 L363.82 226.47 L381.87 223.79 L399.92 213.68 L417.97 202.96 L436.03 199.66 L454.08 196.15 L472.13 192.23 L490.18 190.17 L508.23 188.93 L526.28 185.43 L544.33 175.73 L562.38 166.86 L580.44 164.80 L598.49 164.39 L616.54 163.36 L634.59 161.71 L652.64 161.29 L670.69 160.68 L688.74 155.72 L706.79 153.46 L724.85 152.43 L742.90 151.60 L760.95 150.78 L779.00 150.57" fill="none" stroke="#79d9ac" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="779.00" cy="150.57" r="4.5" fill="#79d9ac" stroke="#101c26" stroke-width="1.5"/>
 <text x="75.00" y="299" text-anchor="middle" fill="#a3b8c7" font-size="11">22 Nov</text>
-<text x="260.26" y="299" text-anchor="middle" fill="#a3b8c7" font-size="11">2 Dec</text>
-<text x="427.00" y="299" text-anchor="middle" fill="#a3b8c7" font-size="11">11 Dec</text>
-<text x="612.26" y="299" text-anchor="middle" fill="#a3b8c7" font-size="11">21 Dec</text>
-<text x="779.00" y="299" text-anchor="middle" fill="#a3b8c7" font-size="11">30 Dec</text>
+<text x="255.51" y="299" text-anchor="middle" fill="#a3b8c7" font-size="11">2 Dec</text>
+<text x="436.03" y="299" text-anchor="middle" fill="#a3b8c7" font-size="11">12 Dec</text>
+<text x="598.49" y="299" text-anchor="middle" fill="#a3b8c7" font-size="11">21 Dec</text>
+<text x="779.00" y="299" text-anchor="middle" fill="#a3b8c7" font-size="11">31 Dec</text>
 <text x="28" y="329" fill="#a3b8c7" font-size="11">Cumulative current stars by date; removed stars are excluded.</text>
 </g></svg>
